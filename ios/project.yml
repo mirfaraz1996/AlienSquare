@@ -2,7 +2,7 @@ name: Pair
 options:
   bundleIdPrefix: com.yourname
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "15.0"
 targets:
   Pair:
     type: application
