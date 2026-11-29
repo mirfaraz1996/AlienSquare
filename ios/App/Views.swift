@@ -11,7 +11,7 @@ struct PairApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if server.isEmpty || me.isEmpty || peer.isEmpty || pass.isEmpty {
+            if server.isEmpty || me.isEmpty || peer.isEmpty || pass.isEmpty || me == peer {
                 SetupView { s, m, p, pw in
                     Keychain.save(pw)
                     pass = pw; server = s; me = m; peer = p
@@ -28,36 +28,68 @@ struct PairApp: App {
 
 struct SetupView: View {
     var onSave: (String, String, String, String) -> Void
-    @State private var server = "https://pair-server.YOURNAME.workers.dev"
-    @State private var me = ""
-    @State private var peer = ""
+    @State private var server = UserDefaults.standard.string(forKey: "lastServer") ?? ""
+    @State private var nameA = UserDefaults.standard.string(forKey: "nameA") ?? ""
+    @State private var nameB = UserDefaults.standard.string(forKey: "nameB") ?? ""
+    @State private var mine = 0
     @State private var pass = ""
+    @State private var testing = false
+    @State private var result: String?
+
+    private func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var a: String { clean(nameA) }
+    private var b: String { clean(nameB) }
+    private var valid: Bool {
+        !a.isEmpty && !b.isEmpty && a.lowercased() != b.lowercased()
+            && pass.count >= 12 && ChatStore.baseURL(server) != nil
+    }
 
     var body: some View {
         NavigationView {
             Form {
                 Section("Server") {
-                    TextField("Server URL", text: $server)
+                    TextField("pair-server.yourname.workers.dev", text: $server)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                 }
                 Section {
-                    TextField("Your name (e.g. Ali)", text: $me)
-                    TextField("Their name (e.g. Sara)", text: $peer)
-                } header: { Text("People") } footer: {
-                    Text("Names must match exactly on both phones.")
+                    TextField("First name (e.g. Ali)", text: $nameA)
+                    TextField("Second name (e.g. Sara)", text: $nameB)
+                } header: { Text("The two of you") } footer: {
+                    Text("Type both names the same way, in the same order, on both phones.")
+                }
+                Section("This phone belongs to") {
+                    Picker("This phone belongs to", selection: $mine) {
+                        Text(a.isEmpty ? "First" : a).tag(0)
+                        Text(b.isEmpty ? "Second" : b).tag(1)
+                    }
+                    .pickerStyle(.segmented)
                 }
                 Section {
                     SecureField("Shared secret phrase", text: $pass)
                 } header: { Text("Secret") } footer: {
                     Text("Use the same long phrase (12+ characters) on both phones. It encrypts every message and never leaves the phone.")
                 }
-                Button("Start chatting") {
-                    let t = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    onSave(t(server), t(me), t(peer), pass)
+                Section {
+                    Button(testing ? "Testing…" : "Test connection") {
+                        testing = true
+                        Task {
+                            let r = await ChatStore.check(server: server, token: Vault.token(pass))
+                            result = r ?? "✅ Connected. Server and phrase are correct"
+                            testing = false
+                        }
+                    }
+                    .disabled(testing || ChatStore.baseURL(server) == nil || pass.isEmpty)
+                    if let r = result { Text(r).font(.footnote) }
+                    Button("Start chatting") {
+                        UserDefaults.standard.set(clean(server), forKey: "lastServer")
+                        UserDefaults.standard.set(a, forKey: "nameA")
+                        UserDefaults.standard.set(b, forKey: "nameB")
+                        onSave(clean(server), mine == 0 ? a : b, mine == 0 ? b : a, pass)
+                    }
+                    .disabled(!valid)
                 }
-                .disabled(me.isEmpty || peer.isEmpty || pass.count < 12)
             }
             .navigationTitle("Set up Pair")
         }
@@ -82,7 +114,9 @@ struct ChatView: View {
 
     private var theme: AppTheme { AppTheme(rawValue: themeRaw) ?? .peach }
     private var status: String {
-        store.peerTyping ? "typing…" : (store.connected ? "connected" : "connecting…")
+        if store.peerTyping { return "typing…" }
+        if store.connected { return "connected" }
+        return store.problem ?? "connecting…"
     }
 
     var body: some View {
@@ -114,8 +148,9 @@ struct ChatView: View {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
                         Text(store.peer).font(.headline)
-                        Text(status).font(.caption)
-                            .foregroundStyle(store.peerTyping ? theme.accent : .secondary)
+                        Text(status).font(.caption).lineLimit(1)
+                            .foregroundStyle(store.peerTyping ? theme.accent
+                                             : (store.problem != nil && !store.connected ? Color.red : Color.secondary))
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {

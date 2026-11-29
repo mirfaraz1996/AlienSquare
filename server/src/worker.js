@@ -87,10 +87,14 @@ export class ChatRoom {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname !== "/ws") return new Response("Pair server is running");
-    if (!env.AUTH_TOKEN || url.searchParams.get("token") !== env.AUTH_TOKEN) {
-      return new Response("Unauthorized", { status: 401 });
+    const authed = !!env.AUTH_TOKEN && url.searchParams.get("token") === env.AUTH_TOKEN;
+    if (url.pathname === "/check") {
+      // Lets the app tell "wrong phrase" apart from "server unreachable".
+      if (!env.AUTH_TOKEN) return new Response("AUTH_TOKEN secret is not set on the server", { status: 503 });
+      return authed ? new Response("ok") : new Response("Unauthorized", { status: 401 });
     }
+    if (url.pathname !== "/ws") return new Response("Pair server is running");
+    if (!authed) return new Response("Unauthorized", { status: 401 });
     const room = env.ROOM.get(env.ROOM.idFromName("main"));
     return room.fetch(req);
   },

@@ -162,6 +162,7 @@ final class ChatStore: ObservableObject {
     @Published var peerReadUpTo = 0
     @Published var connected = false
     @Published var pending: [Pending] = []
+    @Published var problem: String?      // shown in the header instead of "connecting…"
 
     let me: String
     let peer: String
@@ -177,6 +178,7 @@ final class ChatStore: ObservableObject {
     private var typingTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var flushed = false
+    private var attempts = 0
 
     init(server: String, me: String, peer: String, pass: String) {
         self.server = server
@@ -220,7 +222,10 @@ final class ChatStore: ObservableObject {
     func connect() {
         flushed = false
         socket?.cancel()
-        var c = URLComponents(string: server) ?? URLComponents()
+        guard let base = ChatStore.baseURL(server),
+              var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            problem = "Server URL looks wrong"; return
+        }
         c.scheme = "wss"
         c.path = "/ws"
         c.queryItems = [
@@ -249,12 +254,19 @@ final class ChatStore: ObservableObject {
                 switch result {
                 case .success(let msg):
                     self.connected = true
+                    self.problem = nil
+                    self.attempts = 0
                     if case .string(let text) = msg { self.handle(text) }
                     self.listen(s)
                 case .failure:
                     self.connected = false
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if s === self.socket { self.connect() }   // auto-reconnect
+                    self.attempts += 1
+                    let r = await ChatStore.check(server: self.server, token: self.token)
+                    if s === self.socket { self.problem = r }
+                    // retry with backoff: 1, 2, 4, 8 ... up to 30 seconds
+                    let wait = min(30.0, pow(2.0, Double(min(self.attempts, 5) - 1)))
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    if s === self.socket { self.connect() }
                 }
             }
         }
@@ -305,6 +317,44 @@ final class ChatStore: ObservableObject {
                 messages[i].reactions[r.sender] = e.isEmpty ? nil : e
             }
         default: break
+        }
+    }
+
+    // MARK: Connection helpers
+
+    /// Accepts "pair-server.x.workers.dev", "https://…/", etc. and returns https://host
+    nonisolated static func baseURL(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.contains("://") { s = "https://" + s }
+        guard let c = URLComponents(string: s), let host = c.host, !host.isEmpty else { return nil }
+        var out = URLComponents()
+        out.scheme = "https"
+        out.host = host
+        out.port = c.port
+        return out.url
+    }
+
+    /// nil = all good, otherwise a human-readable problem.
+    nonisolated static func check(server: String, token: String) async -> String? {
+        guard let base = baseURL(server),
+              var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return "Server URL looks wrong" }
+        c.path = "/check"
+        c.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = c.url else { return "Server URL looks wrong" }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            switch code {
+            case 200: return nil
+            case 401: return "Secret phrase doesn't match the server"
+            case 404: return "Server is old. Redeploy it on Cloudflare"
+            case 503: return String(data: data, encoding: .utf8) ?? "Server not set up"
+            default: return "Server error \(code)"
+            }
+        } catch {
+            return "Can't reach server. Check the URL or internet"
         }
     }
 
