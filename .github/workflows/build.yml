@@ -1,0 +1,31 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: brew install xcodegen && xcodegen generate
+      - name: Build (no signing; Sideloadly signs it)
+        run: |
+          xcodebuild -project Pair.xcodeproj -scheme Pair -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Pair.app Payload/
+          zip -qr Pair.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pair-ipa
+          path: ios/Pair.ipa
