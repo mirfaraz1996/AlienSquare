@@ -92,6 +92,30 @@ struct Payload: Codable {
     var audio: Data? = nil      // voice note (AAC)
     var duration: Double? = nil
     var buzz: [Double]? = nil   // vibration pattern (tap times in seconds)
+    var day: String? = nil      // calendar day "yyyy-MM-dd"
+    var yearly: Bool? = nil
+    var remind: Int? = nil      // reminder: days before (0 = on the day), nil = none
+}
+
+/// A date on the shared calendar.
+struct CalEvent: Identifiable, Codable, Equatable {
+    let id: Int
+    let creator: String
+    var title: String
+    var emoji: String
+    var day: String
+    var yearly: Bool
+    var remind: Int?
+}
+
+/// A photo saved on a calendar day (optionally attached to one of its dates).
+struct DayPhoto: Identifiable, Codable, Equatable {
+    let id: Int
+    let sender: String
+    let day: String
+    let image: Data
+    let caption: String
+    let event: Int?
 }
 
 /// An Instant: a photo shared for 24 hours.
@@ -140,6 +164,7 @@ struct Pending: Identifiable, Codable {
     var sticker: String? = nil
     var audio: Data? = nil
     var moment: Bool? = nil
+    var silent: Bool? = nil     // not a chat message (calendar items)
 }
 
 private struct Cache: Codable {
@@ -149,6 +174,8 @@ private struct Cache: Codable {
     var peerRead: Int
     var sentRead: Int
     var moments: [Moment]? = nil
+    var events: [CalEvent]? = nil
+    var dayPhotos: [DayPhoto]? = nil
 }
 
 private struct Row: Codable { let id: Int; let sender: String; let ts: Double; let body: String }
@@ -211,8 +238,10 @@ final class ChatStore: ObservableObject {
     @Published var connected = false
     @Published var problem: String?
     @Published var moments: [Moment] = []
+    @Published var events: [CalEvent] = []
+    @Published var dayPhotos: [DayPhoto] = []
     /// Called for live events from the other person (used for vibrations).
-    var onLive: ((Payload) -> Void)?
+    var onLive: (@MainActor (Payload) -> Void)?
     /// True while the chat screen is open (messages count as read only then).
     var chatOpen = false
     @Published var peerOnline = false
@@ -247,7 +276,7 @@ final class ChatStore: ObservableObject {
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in
-                guard let self, self.isActive, !self.connected else { return }
+                guard let self, self.isActive || KeepAlive.enabled, !self.connected else { return }
                 self.attempts = 0
                 self.connect()
             }
@@ -270,12 +299,15 @@ final class ChatStore: ObservableObject {
         messages = c.messages; pending = c.pending; lastId = c.lastId
         peerReadUpTo = c.peerRead; myReadUpTo = c.sentRead
         moments = (c.moments ?? []).filter { $0.isLive }
+        events = c.events ?? []
+        dayPhotos = c.dayPhotos ?? []
     }
 
     func save() {
         let c = Cache(messages: messages, pending: pending, lastId: lastId,
                       peerRead: peerReadUpTo, sentRead: myReadUpTo,
-                      moments: moments.filter { $0.isLive })
+                      moments: moments.filter { $0.isLive },
+                      events: events, dayPhotos: dayPhotos)
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         try? JSONEncoder().encode(c).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -314,7 +346,8 @@ final class ChatStore: ObservableObject {
         pingTask?.cancel()
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                let wait: UInt64 = (self?.isActive ?? true) ? 25_000_000_000 : 50_000_000_000   // lighter in background
+                try? await Task.sleep(nanoseconds: wait)
                 guard let self, let sock = self.socket, sock === s else { return }
                 sock.sendPing { err in
                     guard err != nil else { return }
@@ -375,10 +408,14 @@ final class ChatStore: ObservableObject {
             }
             markRead()
             scheduleSave()
+            Reminders.schedule(events)
         case "ev":
             if let tmp = inc.tmp { pending.removeAll { $0.id == tmp } }
             if let r = inc.row {
-                if let p = apply(r), r.sender == peer { onLive?(p) }
+                if let p = apply(r) {
+                    if r.sender == peer { onLive?(p) }
+                    if p.kind == "event" || p.kind == "delete" { Reminders.schedule(events) }
+                }
                 if r.sender == peer { peerTyping = false; peerOnline = true }
                 markRead()
             }
@@ -407,6 +444,22 @@ final class ChatStore: ObservableObject {
         case "nudge":
             messages.append(Msg(id: r.id, sender: r.sender, date: date, text: p.text ?? "💗 Miss you",
                                 replyTo: nil, buzz: p.buzz ?? []))
+        case "event":
+            if let t = p.target, let i = events.firstIndex(where: { $0.id == t }) {
+                events[i].title = p.text ?? events[i].title
+                events[i].emoji = p.emoji ?? events[i].emoji
+                events[i].day = p.day ?? events[i].day
+                events[i].yearly = p.yearly ?? false
+                events[i].remind = p.remind
+            } else if p.target == nil, let d = p.day {
+                events.append(CalEvent(id: r.id, creator: r.sender, title: p.text ?? "", emoji: p.emoji ?? "📅",
+                                       day: d, yearly: p.yearly ?? false, remind: p.remind))
+            }
+        case "dayphoto":
+            if let img = p.image, let d = p.day {
+                dayPhotos.append(DayPhoto(id: r.id, sender: r.sender, day: d, image: img,
+                                          caption: p.text ?? "", event: p.target))
+            }
         case "moment":
             if let img = p.image {
                 moments.append(Moment(id: r.id, sender: r.sender, date: date, image: img, caption: p.text ?? ""))
@@ -423,6 +476,9 @@ final class ChatStore: ObservableObject {
                 messages[i].edited = true
             }
         case "delete":
+            moments.removeAll { $0.id == p.target && $0.sender == r.sender }
+            events.removeAll { $0.id == p.target }                       // shared: either of you can remove a date
+            dayPhotos.removeAll { $0.id == p.target && $0.sender == r.sender }
             if let t = p.target, let i = messages.firstIndex(where: { $0.id == t }), messages[i].sender == r.sender {
                 messages[i].deleted = true
                 messages[i].text = ""
@@ -509,10 +565,11 @@ final class ChatStore: ObservableObject {
     }
 
     /// Every message goes into the offline queue first and leaves it once the server confirms it.
-    private func queue(_ p: Payload, moment: Bool = false) {
+    private func queue(_ p: Payload, moment: Bool = false, silent: Bool = false) {
         guard let body = try? Vault.seal(p, key) else { return }
         let item = Pending(id: UUID().uuidString, body: body, text: p.text ?? "", image: p.image,
-                           replyTo: p.replyTo, sticker: p.sticker, audio: p.audio, moment: moment ? true : nil)
+                           replyTo: p.replyTo, sticker: p.sticker, audio: p.audio, moment: moment ? true : nil,
+                           silent: silent ? true : nil)
         pending.append(item)
         scheduleSave()
         sendRaw(["t": "ev", "body": body, "tmp": item.id, "notify": true])
@@ -546,6 +603,24 @@ final class ChatStore: ObservableObject {
     }
 
     var postingMoment: Bool { pending.contains { $0.moment == true } }
+
+    // MARK: Calendar
+
+    func saveEvent(id: Int?, title: String, emoji: String, date: Date, yearly: Bool, remind: Int?) {
+        LocalAlert.requestPermission()
+        queue(Payload(kind: "event", text: title, target: id, emoji: emoji,
+                      day: CalKit.key(date), yearly: yearly, remind: remind), silent: true)
+    }
+
+    func addDayPhoto(_ img: UIImage, day: String, caption: String, event: Int?) {
+        guard let jpg = Photo.jpeg(img) else { return }
+        queue(Payload(kind: "dayphoto", text: caption, target: event, image: jpg, day: day), silent: true)
+    }
+
+    /// Dates from today on, soonest first.
+    var upcoming: [CalEvent] {
+        events.filter { ($0.daysLeft() ?? -1) >= 0 }.sorted { ($0.daysLeft() ?? 0) < ($1.daysLeft() ?? 0) }
+    }
 
     func sendNudge(label: String, times: [Double]) {
         queue(Payload(kind: "nudge", text: label, buzz: times))

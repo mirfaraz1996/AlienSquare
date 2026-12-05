@@ -107,24 +107,35 @@ struct Wallpaper: View {
     let theme: Theme
 
     var body: some View {
-        GeometryReader { g in
-            let step: CGFloat = 58
-            let cols = Int(g.size.width / step) + 2
-            let rows = Int(g.size.height / step) + 2
-            ZStack {
-                Color.chatBG
-                ForEach(0..<rows, id: \.self) { r in
-                    ForEach(0..<cols, id: \.self) { c in
-                        Image(systemName: theme.pattern)
-                            .font(.system(size: (r + c) % 3 == 0 ? 16 : 12))
-                            .rotationEffect(.degrees(Double((r * 7 + c * 13) % 40) - 20))
-                            .position(x: CGFloat(c) * step + (r % 2 == 0 ? 12 : 41),
-                                      y: CGFloat(r) * step + 18)
+        ZStack {
+            Color.chatBG
+            Canvas { ctx, size in
+                guard let sym = ctx.resolveSymbol(id: 0) else { return }
+                let step: CGFloat = 58
+                var r = 0
+                var y: CGFloat = 18
+                while y < size.height + step {
+                    var c = 0
+                    var x: CGFloat = r % 2 == 0 ? 12 : 41
+                    while x < size.width + step {
+                        var g = ctx
+                        g.translateBy(x: x, y: y)
+                        g.rotate(by: .degrees(Double((r * 7 + c * 13) % 40) - 20))
+                        let s: CGFloat = (r + c) % 3 == 0 ? 1.3 : 1
+                        g.scaleBy(x: s, y: s)
+                        g.draw(sym, at: .zero)
+                        x += step
+                        c += 1
                     }
+                    y += step
+                    r += 1
                 }
-                .foregroundColor(theme.start.opacity(0.07))
+            } symbols: {
+                Image(systemName: theme.pattern)
+                    .font(.system(size: 12))
+                    .foregroundColor(theme.start.opacity(0.07))
+                    .tag(0)
             }
-            .drawingGroup()
         }
         .ignoresSafeArea()
     }
