@@ -1,10 +1,12 @@
-# Pair v3: private encrypted messenger for Alien 👽 and Square 🟪
+# Pair v4: private encrypted messenger for Alien 👽 and Square 🟪
 
-Chat, photos and camera, voice notes (hold the mic), stickers, full emoji keyboard with recents,
-big emojis, replies (swipe right), reactions (double-tap = ❤️), edit and delete for everyone,
-tappable links, read ticks, typing dots, online / last seen, jump-to-latest with unread count,
-6 themes with wallpapers, light / dark mode, text size, Face ID / passcode lock,
-offline sending, auto-reconnect, end-to-end encryption.
+Home screen: your chat (unread count, last message, online dot), the Miss you buzz button,
+and Instants (24-hour photos with Bright / Glow / B&W filters and captions).
+Miss you: vibrates the other phone in a pattern. Ready-made patterns, or record your own by tapping.
+New messages can vibrate in a pattern too (Settings > Vibrations).
+Chat: photos and camera, voice notes, stickers, emoji keyboard, replies, reactions, edit / delete,
+links, read ticks, typing dots, online / last seen, 6 themes, text size, Face ID lock.
+Vibrations work while Pair is open (iOS doesn't let apps vibrate while closed).
 
 ## Setup happens once
 Your setup is saved in the iPhone Keychain, which survives the weekly refresh and even a reinstall,

@@ -34,7 +34,7 @@ struct PairApp: App {
 
     @ViewBuilder private var content: some View {
             if let acc = account, Config.people.contains(acc.me) {
-                ChatView(account: acc) { updated in
+                MainView(account: acc) { updated in
                     Keychain.saveAccount(updated)
                     account = updated
                 }
@@ -187,13 +187,14 @@ struct WelcomeView: View {
 private struct Viewer: Identifiable { let id = UUID(); let image: UIImage }
 
 struct ChatView: View {
-    @StateObject private var store: ChatStore
+    @ObservedObject var store: ChatStore
     @StateObject private var recorder = Recorder()
     @StateObject private var player = Player()
     @AppStorage("theme2") private var themeID = "blush"
     @AppStorage("appearance") private var appearance = 0   // 0 system, 1 light, 2 dark
     @AppStorage("textSize") private var textSize = 1        // 0 small, 1 medium, 2 large
-    @Environment(\.scenePhase) private var phase
+    @AppStorage("nudgeID") private var nudgeID = "miss"
+    @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var draft = ""
     @State private var replyTo: Msg?
@@ -213,10 +214,10 @@ struct ChatView: View {
     private let account: Account
     private let onChange: (Account?) -> Void
 
-    init(account: Account, onChange: @escaping (Account?) -> Void) {
+    init(store: ChatStore, account: Account, onChange: @escaping (Account?) -> Void) {
+        self.store = store
         self.account = account
         self.onChange = onChange
-        _store = StateObject(wrappedValue: ChatStore(account: account, peer: Config.other(account.me)))
     }
 
     private var theme: Theme { Theme.named(themeID) }
@@ -251,12 +252,9 @@ struct ChatView: View {
                 confirmDelete = nil
             }
         }
-        .onAppear { store.connect() }
-        .onChange(of: phase) { p in
-            store.isActive = (p == .active)
-            if p == .active { store.reconnectNow(); store.markRead() }
-            else if p == .background { store.disconnect(); player.stop() }
-        }
+        .navigationBarHidden(true)
+        .onAppear { store.chatOpen = true; store.markRead() }
+        .onDisappear { store.chatOpen = false; player.stop() }
     }
 
     // MARK: Header
@@ -281,7 +279,13 @@ struct ChatView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(theme.accent)
+                    .frame(width: 30, height: 40)
+            }
             ZStack(alignment: .bottomTrailing) {
                 Avatar(name: store.peer, size: 44)
                 Circle().fill(dot).frame(width: 12, height: 12)
@@ -293,6 +297,17 @@ struct ChatView: View {
                     .foregroundColor(store.peerTyping ? theme.accent : .secondary)
             }
             Spacer()
+            Button {
+                let p = Buzz.find(nudgeID) ?? Buzz.presets[0]
+                store.sendNudge(label: "\(p.emoji) \(p.name)", times: p.times)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            } label: {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(theme.gradient))
+            }
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 17, weight: .semibold))
@@ -301,7 +316,7 @@ struct ChatView: View {
                     .background(Circle().fill(theme.accent.opacity(0.12)))
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
+        .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 10)
         .background(.bar)
         .overlay(Divider(), alignment: .bottom)
     }
@@ -325,10 +340,13 @@ struct ChatView: View {
                             if prev == nil || !Calendar.current.isDate(prev!.date, inSameDayAs: m.date) {
                                 dayChip(m.date)
                             }
-                            bubble(m, grouped: joins(prev, m), tail: !joins(m, next))
-                                .id(m.id)
+                            Group {
+                                if m.buzz != nil { nudgePill(m) }
+                                else { bubble(m, grouped: joins(prev, m), tail: !joins(m, next)) }
+                            }
+                            .id(m.id)
                         }
-                        ForEach(store.pending) { p in pendingBubble(p).id(p.id) }
+                        ForEach(store.pending.filter { $0.moment != true }) { p in pendingBubble(p).id(p.id) }
                         if store.peerTyping { typingBubble }
                         Color.clear.frame(height: 1).id("bottom")
                             .onAppear { atBottom = true; newCount = 0 }
@@ -373,9 +391,26 @@ struct ChatView: View {
         }
     }
 
+    private func nudgePill(_ m: Msg) -> some View {
+        Button { Buzz.play(m.buzz ?? []) } label: {
+            HStack(spacing: 6) {
+                Text(m.text).fontWeight(.bold)
+                Text(m.sender == store.me ? "· you sent" : "· from \(m.sender)").foregroundColor(.secondary)
+                Image(systemName: "waveform").foregroundColor(theme.accent)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(Capsule().fill(Color.bubbleOther))
+            .shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+
     /// Two messages sit together (no gap, no tail between them).
     private func joins(_ a: Msg?, _ b: Msg?) -> Bool {
-        guard let a, let b else { return false }
+        guard let a, let b, a.buzz == nil, b.buzz == nil else { return false }
         return a.sender == b.sender && b.date.timeIntervalSince(a.date) < 300
             && Calendar.current.isDate(a.date, inSameDayAs: b.date)
     }
@@ -860,6 +895,8 @@ struct SettingsView: View {
     @State private var confirmLogout = false
     @AppStorage("textSize") private var textSize = 1
     @AppStorage("appLock") private var lockOn = false
+    @AppStorage("msgBuzz") private var msgBuzz = "msg"
+    @AppStorage("customBuzz") private var customData = Data()
 
     private var theme: Theme { Theme.named(themeID) }
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
@@ -915,6 +952,20 @@ struct SettingsView: View {
                         Label("Lock with Face ID / passcode", systemImage: "lock.shield")
                     }
                 } header: { Text("Chats") }
+
+                Section {
+                    Picker("New message vibration", selection: $msgBuzz) {
+                        Text("Off").tag("off")
+                        Text("💬 Short double").tag("msg")
+                        ForEach(Buzz.all) { p in Text("\(p.emoji) \(p.name)").tag(p.id) }
+                    }
+                    Button {
+                        if let b = Buzz.find(msgBuzz) { Buzz.play(b.times) }
+                    } label: { Label("Feel it", systemImage: "hand.tap") }
+                    .disabled(msgBuzz == "off")
+                } header: { Text("Vibrations") } footer: {
+                    Text("Messages and Miss you buzzes vibrate in these patterns while Pair is open. Make your own patterns from the home screen. iOS doesn't let any app vibrate while it's closed; use Bark below if you want an alert then.")
+                }
 
                 Section {
                     HStack(spacing: 10) {

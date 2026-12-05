@@ -82,7 +82,7 @@ enum Vault {
 
 /// What's inside each encrypted event.
 struct Payload: Codable {
-    var kind: String            // "msg", "react", "edit" or "delete"
+    var kind: String            // "msg", "react", "edit", "delete", "nudge" or "moment"
     var text: String? = nil
     var replyTo: Int? = nil
     var target: Int? = nil      // message being reacted to
@@ -91,6 +91,17 @@ struct Payload: Codable {
     var sticker: String? = nil  // sticker id
     var audio: Data? = nil      // voice note (AAC)
     var duration: Double? = nil
+    var buzz: [Double]? = nil   // vibration pattern (tap times in seconds)
+}
+
+/// An Instant: a photo shared for 24 hours.
+struct Moment: Identifiable, Codable, Equatable {
+    let id: Int
+    let sender: String
+    let date: Date
+    let image: Data
+    let caption: String
+    var isLive: Bool { Date().timeIntervalSince(date) < 24 * 3600 }
 }
 
 struct Msg: Identifiable, Equatable, Codable {
@@ -106,10 +117,12 @@ struct Msg: Identifiable, Equatable, Codable {
     var duration: Double? = nil
     var edited: Bool? = nil
     var deleted: Bool? = nil
+    var buzz: [Double]? = nil       // set for "Miss you" buzzes
 
     /// One-line description, used in reply previews.
     var preview: String {
         if deleted == true { return "Deleted message" }
+        if buzz != nil { return text }
         if audio != nil { return "🎤 Voice message" }
         if let s = sticker { return "\(Stickers.find(s)?.emoji ?? "✨") Sticker" }
         if image != nil && text.isEmpty { return "📷 Photo" }
@@ -126,6 +139,7 @@ struct Pending: Identifiable, Codable {
     let replyTo: Int?
     var sticker: String? = nil
     var audio: Data? = nil
+    var moment: Bool? = nil
 }
 
 private struct Cache: Codable {
@@ -134,6 +148,7 @@ private struct Cache: Codable {
     var lastId: Int
     var peerRead: Int
     var sentRead: Int
+    var moments: [Moment]? = nil
 }
 
 private struct Row: Codable { let id: Int; let sender: String; let ts: Double; let body: String }
@@ -150,6 +165,17 @@ private struct Incoming: Codable {
 }
 
 enum Photo {
+    /// Redraws a photo upright at a smaller size (also fixes camera rotation).
+    static func resized(_ img: UIImage, maxSide: CGFloat) -> UIImage {
+        let s = min(1, maxSide / max(img.size.width, img.size.height))
+        let size = CGSize(width: img.size.width * s, height: img.size.height * s)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
     /// Shrinks a photo so it fits in one message (well under Cloudflare's 1 MB limit).
     static func jpeg(_ img: UIImage) -> Data? {
         for (side, q) in [(1280.0, 0.6), (1024.0, 0.5), (800.0, 0.4)] {
@@ -184,6 +210,11 @@ final class ChatStore: ObservableObject {
     @Published var peerReadUpTo = 0
     @Published var connected = false
     @Published var problem: String?
+    @Published var moments: [Moment] = []
+    /// Called for live events from the other person (used for vibrations).
+    var onLive: ((Payload) -> Void)?
+    /// True while the chat screen is open (messages count as read only then).
+    var chatOpen = false
     @Published var peerOnline = false
     @Published var peerLastSeen: Date?
 
@@ -196,7 +227,7 @@ final class ChatStore: ObservableObject {
     private let token: String
     private var socket: URLSessionWebSocketTask?
     private var lastId = 0
-    private var sentReadUpTo = 0
+    @Published private(set) var myReadUpTo = 0
     private var lastTypingSent = Date.distantPast
     private var typingTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -237,12 +268,14 @@ final class ChatStore: ObservableObject {
         guard let d = try? Data(contentsOf: cacheURL),
               let c = try? JSONDecoder().decode(Cache.self, from: d) else { return }
         messages = c.messages; pending = c.pending; lastId = c.lastId
-        peerReadUpTo = c.peerRead; sentReadUpTo = c.sentRead
+        peerReadUpTo = c.peerRead; myReadUpTo = c.sentRead
+        moments = (c.moments ?? []).filter { $0.isLive }
     }
 
     func save() {
         let c = Cache(messages: messages, pending: pending, lastId: lastId,
-                      peerRead: peerReadUpTo, sentRead: sentReadUpTo)
+                      peerRead: peerReadUpTo, sentRead: myReadUpTo,
+                      moments: moments.filter { $0.isLive })
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         try? JSONEncoder().encode(c).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -334,7 +367,7 @@ final class ChatStore: ObservableObject {
             for r in inc.rows ?? [] { apply(r) }
             let reads = inc.reads ?? [:]
             peerReadUpTo = max(peerReadUpTo, reads["read:" + peer] ?? 0)
-            sentReadUpTo = max(sentReadUpTo, reads["read:" + me] ?? 0)
+            myReadUpTo = max(myReadUpTo, reads["read:" + me] ?? 0)
             if !flushed {   // resend anything typed while offline
                 flushed = true
                 for p in pending { sendRaw(["t": "ev", "body": p.body, "tmp": p.id, "notify": true]) }
@@ -345,7 +378,7 @@ final class ChatStore: ObservableObject {
         case "ev":
             if let tmp = inc.tmp { pending.removeAll { $0.id == tmp } }
             if let r = inc.row {
-                apply(r)
+                if let p = apply(r), r.sender == peer { onLive?(p) }
                 if r.sender == peer { peerTyping = false; peerOnline = true }
                 markRead()
             }
@@ -364,11 +397,21 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    private func apply(_ r: Row) {
-        guard r.id > lastId else { return }
+    @discardableResult
+    private func apply(_ r: Row) -> Payload? {
+        guard r.id > lastId else { return nil }
         lastId = r.id
-        guard let p = try? Vault.open(r.body, key) else { return }
+        guard let p = try? Vault.open(r.body, key) else { return nil }
+        let date = Date(timeIntervalSince1970: r.ts / 1000)
         switch p.kind {
+        case "nudge":
+            messages.append(Msg(id: r.id, sender: r.sender, date: date, text: p.text ?? "💗 Miss you",
+                                replyTo: nil, buzz: p.buzz ?? []))
+        case "moment":
+            if let img = p.image {
+                moments.append(Moment(id: r.id, sender: r.sender, date: date, image: img, caption: p.text ?? ""))
+                moments.removeAll { !$0.isLive }
+            }
         case "msg":
             messages.append(Msg(id: r.id, sender: r.sender,
                                 date: Date(timeIntervalSince1970: r.ts / 1000),
@@ -395,6 +438,7 @@ final class ChatStore: ObservableObject {
             }
         default: break
         }
+        return p
     }
 
     // MARK: Helpers
@@ -465,10 +509,10 @@ final class ChatStore: ObservableObject {
     }
 
     /// Every message goes into the offline queue first and leaves it once the server confirms it.
-    private func queue(_ p: Payload) {
+    private func queue(_ p: Payload, moment: Bool = false) {
         guard let body = try? Vault.seal(p, key) else { return }
         let item = Pending(id: UUID().uuidString, body: body, text: p.text ?? "", image: p.image,
-                           replyTo: p.replyTo, sticker: p.sticker, audio: p.audio)
+                           replyTo: p.replyTo, sticker: p.sticker, audio: p.audio, moment: moment ? true : nil)
         pending.append(item)
         scheduleSave()
         sendRaw(["t": "ev", "body": body, "tmp": item.id, "notify": true])
@@ -493,9 +537,28 @@ final class ChatStore: ObservableObject {
         sendRaw(["t": "typing"])
     }
 
+    var unread: Int {
+        messages.filter { $0.sender == peer && $0.id > myReadUpTo && $0.deleted != true }.count
+    }
+
+    func liveMoments(of person: String) -> [Moment] {
+        moments.filter { $0.sender == person && $0.isLive }
+    }
+
+    var postingMoment: Bool { pending.contains { $0.moment == true } }
+
+    func sendNudge(label: String, times: [Double]) {
+        queue(Payload(kind: "nudge", text: label, buzz: times))
+    }
+
+    func postMoment(_ img: UIImage, caption: String) {
+        guard let jpg = Photo.jpeg(img) else { return }
+        queue(Payload(kind: "moment", text: caption, image: jpg), moment: true)
+    }
+
     func markRead() {
-        guard isActive, let last = messages.last(where: { $0.sender == peer }), last.id > sentReadUpTo else { return }
-        sentReadUpTo = last.id
+        guard isActive, chatOpen, let last = messages.last(where: { $0.sender == peer }), last.id > myReadUpTo else { return }
+        myReadUpTo = last.id
         sendRaw(["t": "read", "upTo": last.id])
     }
 
