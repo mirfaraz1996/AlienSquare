@@ -110,6 +110,6 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname !== "/ws" && url.pathname !== "/check") return new Response("Pair server v2 is running");
-    return env.ROOM.get(env.ROOM.idFromName("pair-v2")).fetch(req);
+    return env.ROOM.get(env.ROOM.idFromName("pair-v3")).fetch(req);
   },
 };
