@@ -1,6 +1,7 @@
-# Pair v6: private encrypted messenger for Alien 👽 and Square 🟪
+# Pair v8: private encrypted messenger for Alien 👽 and Square 🟪
 
-Tabs: Chats · Instants · Dates · Buzz · Settings.
+Avatars: dress up your flat-style selves (hair, face, clothes, extras), pick a couple pose and place; synced.
+Tabs: Us (home with your couple scene and days-together counter) · Moments · Dates · You.
 Dates: shared calendar. Mark birthdays, anniversaries and trips with an emoji; repeat yearly;
 countdowns ("12 days left"); reminders at 9 AM on both phones (work even when Pair is closed);
 save photos on any day or attach them to a date (with Bright / Glow / B&W filters).

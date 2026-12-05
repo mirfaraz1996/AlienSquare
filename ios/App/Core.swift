@@ -147,9 +147,9 @@ struct Msg: Identifiable, Equatable, Codable {
     var preview: String {
         if deleted == true { return "Deleted message" }
         if buzz != nil { return text }
-        if audio != nil { return "🎤 Voice message" }
-        if let s = sticker { return "\(Stickers.find(s)?.emoji ?? "✨") Sticker" }
-        if image != nil && text.isEmpty { return "📷 Photo" }
+        if audio != nil { return "Voice message" }
+        if let s = sticker { return "Sticker \(Stickers.find(s)?.emoji ?? "")" }
+        if image != nil && text.isEmpty { return "Photo" }
         return text
     }
 }
@@ -176,6 +176,10 @@ private struct Cache: Codable {
     var moments: [Moment]? = nil
     var events: [CalEvent]? = nil
     var dayPhotos: [DayPhoto]? = nil
+    var since: String? = nil
+    var looks: [String: AvatarLook]? = nil
+    var pose: String? = nil
+    var place: String? = nil
 }
 
 private struct Row: Codable { let id: Int; let sender: String; let ts: Double; let body: String }
@@ -239,6 +243,7 @@ final class ChatStore: ObservableObject {
     @Published var problem: String?
     @Published var moments: [Moment] = []
     @Published var events: [CalEvent] = []
+    @Published var togetherSince: String?           // "yyyy-MM-dd", shared by both of you
     @Published var dayPhotos: [DayPhoto] = []
     /// Called for live events from the other person (used for vibrations).
     var onLive: (@MainActor (Payload) -> Void)?
@@ -301,13 +306,19 @@ final class ChatStore: ObservableObject {
         moments = (c.moments ?? []).filter { $0.isLive }
         events = c.events ?? []
         dayPhotos = c.dayPhotos ?? []
+        togetherSince = c.since
+        let book = AvatarBook.shared
+        book.looks = c.looks ?? [:]
+        book.pose = c.pose ?? "side"
+        book.place = c.place ?? "studio"
     }
 
     func save() {
         let c = Cache(messages: messages, pending: pending, lastId: lastId,
                       peerRead: peerReadUpTo, sentRead: myReadUpTo,
                       moments: moments.filter { $0.isLive },
-                      events: events, dayPhotos: dayPhotos)
+                      events: events, dayPhotos: dayPhotos, since: togetherSince,
+                      looks: AvatarBook.shared.looks, pose: AvatarBook.shared.pose, place: AvatarBook.shared.place)
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         try? JSONEncoder().encode(c).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -442,7 +453,7 @@ final class ChatStore: ObservableObject {
         let date = Date(timeIntervalSince1970: r.ts / 1000)
         switch p.kind {
         case "nudge":
-            messages.append(Msg(id: r.id, sender: r.sender, date: date, text: p.text ?? "💗 Miss you",
+            messages.append(Msg(id: r.id, sender: r.sender, date: date, text: p.text ?? "Miss you",
                                 replyTo: nil, buzz: p.buzz ?? []))
         case "event":
             if let t = p.target, let i = events.firstIndex(where: { $0.id == t }) {
@@ -452,9 +463,18 @@ final class ChatStore: ObservableObject {
                 events[i].yearly = p.yearly ?? false
                 events[i].remind = p.remind
             } else if p.target == nil, let d = p.day {
-                events.append(CalEvent(id: r.id, creator: r.sender, title: p.text ?? "", emoji: p.emoji ?? "📅",
+                events.append(CalEvent(id: r.id, creator: r.sender, title: p.text ?? "", emoji: p.emoji ?? "calendar",
                                        day: d, yearly: p.yearly ?? false, remind: p.remind))
             }
+        case "since":
+            togetherSince = p.day
+        case "avatar":
+            if let t = p.text, let d = t.data(using: .utf8), let look = try? JSONDecoder().decode(AvatarLook.self, from: d) {
+                AvatarBook.shared.looks[r.sender] = look
+            }
+        case "scene":
+            let parts = (p.text ?? "").split(separator: "|").map(String.init)
+            if parts.count == 2 { AvatarBook.shared.pose = parts[0]; AvatarBook.shared.place = parts[1] }
         case "dayphoto":
             if let img = p.image, let d = p.day {
                 dayPhotos.append(DayPhoto(id: r.id, sender: r.sender, day: d, image: img,
@@ -615,6 +635,28 @@ final class ChatStore: ObservableObject {
     func addDayPhoto(_ img: UIImage, day: String, caption: String, event: Int?) {
         guard let jpg = Photo.jpeg(img) else { return }
         queue(Payload(kind: "dayphoto", text: caption, target: event, image: jpg, day: day), silent: true)
+    }
+
+    func saveAvatar(_ look: AvatarLook) {
+        AvatarBook.shared.looks[me] = look          // show it right away
+        guard let d = try? JSONEncoder().encode(look), let s = String(data: d, encoding: .utf8) else { return }
+        queue(Payload(kind: "avatar", text: s), silent: true)
+    }
+
+    func saveScene(pose: String, place: String) {
+        AvatarBook.shared.pose = pose
+        AvatarBook.shared.place = place
+        queue(Payload(kind: "scene", text: "\(pose)|\(place)"), silent: true)
+    }
+
+    func setTogetherSince(_ date: Date) {
+        queue(Payload(kind: "since", day: CalKit.key(date)), silent: true)
+    }
+
+    var daysTogether: Int? {
+        guard let s = togetherSince, let d = CalKit.date(s) else { return nil }
+        let cal = Calendar.current
+        return cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: Date())).day
     }
 
     /// Dates from today on, soonest first.

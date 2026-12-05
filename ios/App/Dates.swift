@@ -21,13 +21,16 @@ enum CalKit {
     }
     static func countdown(_ days: Int) -> String {
         switch days {
-        case 0: return "Today 🎉"
+        case 0: return "Today"
         case 1: return "Tomorrow"
         case let n where n > 1: return "\(n) days left"
         case let n: return "\(-n) days ago"
         }
     }
-    static let emojis = ["🎂", "❤️", "💍", "🎉", "🎁", "✈️", "🎓", "🏠", "⭐️", "🌹", "🍰", "🥂", "💐", "🎈", "🩺", "📅"]
+    /// Icons for dates (older dates that used emoji still show fine).
+    static let emojis = ["gift.fill", "heart.fill", "sparkles", "star.fill", "airplane", "house.fill",
+                         "graduationcap.fill", "fork.knife", "music.note", "camera.fill", "leaf.fill",
+                         "film.fill", "cross.case.fill", "briefcase.fill", "bell.fill", "calendar"]
 }
 
 extension CalEvent {
@@ -90,8 +93,8 @@ enum Reminders {
                           let at = cal.date(bySettingHour: 9, minute: 0, second: 0, of: day),
                           at > Date() else { continue }
                     let c = UNMutableNotificationContent()
-                    c.title = "\(e.emoji) \(e.title)"
-                    c.body = off == 0 ? "It's today! 🎉" : off == 1 ? "It's tomorrow!" : "\(off) days to go"
+                    c.title = e.title
+                    c.body = off == 0 ? "It's today" : off == 1 ? "It's tomorrow" : "\(off) days to go"
                     c.sound = .default
                     let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: at)
                     center.add(UNNotificationRequest(identifier: "cal-\(e.id)-\(off)", content: c,
@@ -109,7 +112,7 @@ struct EventDraft: Identifiable {
     let id = UUID()
     var eventID: Int?
     var title = ""
-    var emoji = "🎂"
+    var emoji = "gift.fill"
     var date = Date()
     var yearly = false
     var remind = 1          // -1 = none
@@ -133,7 +136,7 @@ struct DatesTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Text("Dates").font(.system(size: 32, weight: .heavy, design: .rounded))
+                    Text("Dates").font(.system(size: 32, weight: .bold, design: .rounded))
                     Spacer()
                     Button { draft = EventDraft(date: selected) } label: {
                         Image(systemName: "plus")
@@ -151,7 +154,7 @@ struct DatesTab: View {
             }
             .padding(.bottom, 30)
         }
-        .background(Color.card.ignoresSafeArea())
+        .background(Color.page.ignoresSafeArea())
         .sheet(item: $draft) { d in
             EventEditor(draft: d, theme: theme,
                         onSave: { e in
@@ -181,9 +184,9 @@ struct DatesTab: View {
             VStack(alignment: .leading, spacing: 10) {
                 Button { jump(to: first) } label: {
                     HStack(spacing: 14) {
-                        Text(first.emoji).font(.system(size: 44))
-                            .frame(width: 70, height: 70)
-                            .background(Circle().fill(Color.white.opacity(0.22)))
+                        Glyph(value: first.emoji, size: 28, color: .white)
+                            .frame(width: 64, height: 64)
+                            .background(Circle().fill(Color.white.opacity(0.2)))
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Next up").font(.caption.bold()).opacity(0.85)
                             Text(first.title).font(.title3.bold()).lineLimit(1)
@@ -193,8 +196,8 @@ struct DatesTab: View {
                         Spacer(minLength: 0)
                         VStack(spacing: 0) {
                             let d = first.daysLeft() ?? 0
-                            Text(d == 0 ? "🎉" : "\(d)").font(.system(size: 34, weight: .heavy, design: .rounded))
-                            Text(d == 0 ? "today" : d == 1 ? "day" : "days").font(.caption.bold()).opacity(0.85)
+                            Text(d == 0 ? "Today" : "\(d)").font(.system(size: d == 0 ? 20 : 34, weight: .heavy, design: .rounded))
+                            if d > 0 { Text(d == 1 ? "day" : "days").font(.caption.bold()).opacity(0.85) }
                         }
                     }
                     .foregroundColor(.white)
@@ -211,7 +214,7 @@ struct DatesTab: View {
                             ForEach(Array(list.dropFirst().enumerated()), id: \.element.id) { i, e in
                                 Button { jump(to: e) } label: {
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(e.emoji).font(.system(size: 30))
+                                        IconBadge(icon: e.emoji, color: theme.accent, size: 38)
                                         Text(e.title).font(.subheadline.bold()).lineLimit(1)
                                         Text(CalKit.countdown(e.daysLeft() ?? 0))
                                             .font(.caption.bold()).foregroundColor(theme.accent)
@@ -221,7 +224,8 @@ struct DatesTab: View {
                                     .padding(14)
                                     .frame(width: 136, alignment: .leading)
                                     .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                        .fill(theme.start.opacity(i % 2 == 0 ? 0.10 : 0.06)))
+                                        .fill(Color.card))
+                                    .shadow(color: .black.opacity(0.05), radius: 10, y: 3)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -232,7 +236,7 @@ struct DatesTab: View {
             }
         } else {
             HStack(spacing: 14) {
-                Text("🗓️").font(.system(size: 40))
+                IconBadge(icon: "calendar.badge.plus", color: theme.accent, size: 52)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Mark your special days").font(.headline)
                     Text("Birthdays, anniversaries, trips… both of you will see them.")
@@ -241,7 +245,8 @@ struct DatesTab: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(theme.start.opacity(0.08)))
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.card))
+            .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
             .padding(.horizontal, 20)
         }
     }
@@ -289,7 +294,8 @@ struct DatesTab: View {
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.field.opacity(0.6)))
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.card))
+        .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
         .padding(.horizontal, 20)
         .gesture(DragGesture(minimumDistance: 30).onEnded { g in
             if g.translation.width < -50 { shiftMonth(1) } else if g.translation.width > 50 { shiftMonth(-1) }
@@ -317,8 +323,8 @@ struct DatesTab: View {
                     .background(Circle().fill(isSel ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.clear)))
                     .overlay(Circle().stroke(isToday && !isSel ? theme.accent : Color.clear, lineWidth: 1.5))
                 HStack(spacing: 1) {
-                    if let e = evs.first { Text(e.emoji).font(.system(size: 10)) }
-                    if hasPhoto { Circle().fill(theme.accent).frame(width: 4, height: 4) }
+                    if !evs.isEmpty { Circle().fill(theme.accent).frame(width: 5, height: 5) }
+                    if hasPhoto { Circle().fill(Color.secondary.opacity(0.6)).frame(width: 5, height: 5) }
                 }
                 .frame(height: 12)
             }
@@ -358,13 +364,13 @@ struct DatesTab: View {
 
             if evs.isEmpty && loose.isEmpty {
                 VStack(spacing: 6) {
-                    Text("✨").font(.system(size: 30))
+                    Image(systemName: "sparkles").font(.system(size: 26)).foregroundColor(theme.accent)
                     Text("Nothing here yet").font(.subheadline.bold())
                     Text("Mark this day or save a photo on it.").font(.caption).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
-                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.field.opacity(0.6)))
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.card))
             }
 
             ForEach(evs) { e in eventRow(e, key: key, label: label) }
@@ -384,9 +390,7 @@ struct DatesTab: View {
                        e.yearly ? "every year" : nil, e.reminderText].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Text(e.emoji).font(.system(size: 30))
-                    .frame(width: 52, height: 52)
-                    .background(Circle().fill(theme.start.opacity(0.12)))
+                IconBadge(icon: e.emoji, color: theme.accent, size: 52)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(e.title).font(.headline)
                     Text(details).font(.caption).foregroundColor(.secondary).lineLimit(2)
@@ -460,9 +464,7 @@ struct EventEditor: View {
             Form {
                 Section {
                     HStack(spacing: 12) {
-                        Text(draft.emoji).font(.system(size: 40))
-                            .frame(width: 60, height: 60)
-                            .background(Circle().fill(theme.start.opacity(0.12)))
+                        IconBadge(icon: draft.emoji, color: theme.accent, size: 58)
                         TextField("What's the occasion?", text: $draft.title)
                             .font(.title3.weight(.semibold))
                     }
@@ -471,7 +473,8 @@ struct EventEditor: View {
                         HStack(spacing: 6) {
                             ForEach(CalKit.emojis, id: \.self) { e in
                                 Button { draft.emoji = e } label: {
-                                    Text(e).font(.system(size: 26)).frame(width: 44, height: 44)
+                                    Glyph(value: e, size: 18, color: draft.emoji == e ? theme.accent : .secondary)
+                                        .frame(width: 44, height: 44)
                                         .background(Circle().fill(draft.emoji == e ? theme.accent.opacity(0.18) : Color.clear))
                                 }
                                 .buttonStyle(.plain)
@@ -485,7 +488,7 @@ struct EventEditor: View {
                     Toggle(isOn: $draft.yearly) { Label("Every year", systemImage: "repeat") }
                 }
                 Section {
-                    Picker("🔔 Remind us", selection: $draft.remind) {
+                    Picker("Remind us", selection: $draft.remind) {
                         Text("No reminder").tag(-1)
                         Text("On the day").tag(0)
                         Text("1 day before").tag(1)
@@ -522,6 +525,5 @@ struct EventEditor: View {
             }
         }
         .tint(theme.accent)
-        .font(.system(.body, design: .rounded))
     }
 }

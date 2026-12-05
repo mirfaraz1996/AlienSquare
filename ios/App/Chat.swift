@@ -55,7 +55,7 @@ struct ChatView: View {
         if theme.forceDark { return .dark }
         return appearance == 1 ? .light : appearance == 2 ? .dark : nil
     }
-    private var textFont: Font { .system(size: [15, 17, 20][min(max(textSize, 0), 2)], design: .rounded) }
+    private var textFont: Font { .system(size: [15, 17, 20][min(max(textSize, 0), 2)]) }
     private var hidden: Set<Int> { Set(hiddenRaw.split(separator: ",").compactMap { Int($0) }) }
 
     var body: some View {
@@ -69,7 +69,6 @@ struct ChatView: View {
         .background(Wallpaper(theme: theme))
         .overlay { if let m = action { actionSheet(m) } }
         .tint(theme.accent)
-        .font(.system(.body, design: .rounded))
         .preferredColorScheme(scheme)
         .navigationBarHidden(true)
         .sheet(isPresented: $showSettings) {
@@ -127,14 +126,14 @@ struct ChatView: View {
                     .overlay(Circle().stroke(Color.card, lineWidth: 2))
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.peer).font(.system(size: 17, weight: .bold, design: .rounded))
+                Text(store.peer).font(.system(size: 17, weight: .semibold))
                 Text(status).font(.caption).lineLimit(1)
                     .foregroundColor(store.peerTyping ? theme.accent : .secondary)
             }
             Spacer()
             Button {
                 let p = Buzz.find(nudgeID) ?? Buzz.presets[0]
-                store.sendNudge(label: "\(p.emoji) \(p.name)", times: p.times)
+                store.sendNudge(label: p.name, times: p.times)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             } label: {
                 Image(systemName: "heart.fill")
@@ -242,7 +241,7 @@ struct ChatView: View {
             Text("Say hi to \(store.peer)!").font(.title3.bold())
             Text("Only you two can ever read this chat.").font(.subheadline).foregroundColor(.secondary)
             Button { store.sendSticker("pair-1", replyTo: nil) } label: {
-                Text("👋  Wave").bold().padding(.horizontal, 20).padding(.vertical, 10)
+                Label("Say hi", systemImage: "hand.wave.fill").font(.headline).padding(.horizontal, 20).padding(.vertical, 10)
                     .background(Capsule().fill(theme.gradient)).foregroundColor(.white)
             }
         }
@@ -422,9 +421,9 @@ struct ChatView: View {
 
     private func nudgePill(_ m: Msg) -> some View {
         HStack(spacing: 6) {
-            Text(m.text).fontWeight(.bold)
+            Image(systemName: "heart.fill").foregroundColor(theme.accent)
+            Text(m.text).fontWeight(.semibold)
             Text(m.sender == store.me ? "· you sent" : "· from \(m.sender)").foregroundColor(.secondary)
-            Image(systemName: "waveform").foregroundColor(theme.accent)
         }
         .font(.subheadline)
         .padding(.horizontal, 14).padding(.vertical, 8)

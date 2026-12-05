@@ -83,17 +83,18 @@ enum LocalAlert {
     }
 
     static func text(for p: Payload) -> String {
-        if p.kind == "nudge" { return p.text ?? "💗 Miss you" }
-        if p.kind == "moment" { return "✨ Posted a new instant" }
+        if p.kind == "nudge" { return "Sent you: \(p.text ?? "Miss you")" }
+        if p.kind == "moment" { return "Shared a new moment" }
         if p.kind == "event" {
             let when = p.day.flatMap { CalKit.date($0) }?.formatted(.dateTime.day().month(.wide)) ?? ""
-            return "📅 Marked \(p.emoji ?? "") \(p.text ?? "a date") · \(when)"
+            return "Marked \(p.text ?? "a date") · \(when)"
         }
-        if p.kind == "dayphoto" { return "📷 Added a photo to the calendar" }
+        if p.kind == "dayphoto" { return "Added a photo to your calendar" }
+        if p.kind == "since" { return "Updated your anniversary" }
         guard UserDefaults.standard.object(forKey: "alertText") as? Bool ?? true else { return "New message" }
-        if p.audio != nil { return "🎤 Voice message" }
-        if let s = p.sticker { return "\(Stickers.find(s)?.emoji ?? "✨") Sticker" }
-        if p.image != nil { return "📷 Photo" }
+        if p.audio != nil { return "Voice message" }
+        if let s = p.sticker { return "Sticker \(Stickers.find(s)?.emoji ?? "")" }
+        if p.image != nil { return "Photo" }
         return p.text?.isEmpty == false ? p.text! : "New message"
     }
 }

@@ -7,7 +7,7 @@ import PhotosUI
 enum Config {
     static let defaultServer = "https://aliensquare.mirfaraz1996.workers.dev"
     static let people = ["Alien", "Square"]
-    static func avatar(_ name: String) -> String { name == "Alien" ? "👽" : "🟪" }
+    static func avatar(_ name: String) -> String { String(name.prefix(1)).uppercased() }
     static func other(_ name: String) -> String { people.first { $0 != name } ?? "" }
 }
 
@@ -132,7 +132,6 @@ struct WelcomeView: View {
                 .padding(.horizontal, 20)
             }
         }
-        .font(.system(.body, design: .rounded))
     }
 
     private func field(_ hint: String, _ text: Binding<String>) -> some View {
@@ -205,6 +204,9 @@ struct SettingsView: View {
     @AppStorage("stayMinutes") private var stayMinutes = 0
     @AppStorage("alertText") private var alertText = true
     @AppStorage("customBuzz") private var customData = Data()
+    @State private var showSince = false
+    @State private var showPatterns = false
+    @State private var showStudio = false
 
     private var theme: Theme { Theme.named(themeID) }
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
@@ -223,17 +225,16 @@ struct SettingsView: View {
             } else {
                 VStack(spacing: 0) {
                     HStack {
-                        Text("Settings").font(.system(size: 32, weight: .heavy, design: .rounded))
+                        Text("You").font(.system(size: 32, weight: .bold, design: .rounded))
                         Spacer()
                     }
                     .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 4)
                     form
                 }
-                .background(Color(.systemGroupedBackground))
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
             }
         }
         .tint(theme.accent)
-        .font(.system(.body, design: .rounded))
     }
 
     private var form: some View {
@@ -243,12 +244,44 @@ struct SettingsView: View {
                         Avatar(name: account.me, size: 60)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(account.me).font(.title3.bold())
-                            Text("Paired with \(store.peer) \(Config.avatar(store.peer))")
+                            Text("Paired with \(store.peer)")
                                 .font(.subheadline).foregroundColor(.secondary)
                         }
                     }
                     .padding(.vertical, 6)
+                    Button { showStudio = true } label: {
+                        HStack {
+                            Label("Edit my avatar", systemImage: "paintbrush")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                        }
+                    }
+                    .foregroundColor(.primary)
+                    Button { showSince = true } label: {
+                        HStack {
+                            Label("Together since", systemImage: "heart.circle")
+                            Spacer()
+                            Text(store.togetherSince.flatMap { CalKit.date($0) }?.formatted(date: .abbreviated, time: .omitted) ?? "Add")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .foregroundColor(.primary)
+                    Button { showPatterns = true } label: {
+                        HStack {
+                            Label("Miss you patterns", systemImage: "waveform")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                        }
+                    }
+                    .foregroundColor(.primary)
                 }
+                .sheet(isPresented: $showSince) {
+                    SinceEditor(theme: theme, current: store.togetherSince.flatMap { CalKit.date($0) }) { d in
+                        store.setTogetherSince(d)
+                    }
+                }
+                .sheet(isPresented: $showPatterns) { PatternsView(theme: theme) }
+                .sheet(isPresented: $showStudio) { AvatarStudio(store: store, theme: theme) }
 
                 Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 14) {
@@ -290,8 +323,8 @@ struct SettingsView: View {
                 Section {
                     Picker("New message vibration", selection: $msgBuzz) {
                         Text("Off").tag("off")
-                        Text("💬 Short double").tag("msg")
-                        ForEach(Buzz.all) { p in Text("\(p.emoji) \(p.name)").tag(p.id) }
+                        Text("Short double").tag("msg")
+                        ForEach(Buzz.all) { p in Text(p.name).tag(p.id) }
                     }
                     Button {
                         if let b = Buzz.find(msgBuzz) { Buzz.play(b.times) }
@@ -331,7 +364,7 @@ struct SettingsView: View {
                     Button(testing ? "Testing…" : "Test connection") {
                         testing = true
                         Task {
-                            testResult = (await store.test()) ?? "✅ All good"
+                            testResult = (await store.test()) ?? "All good. Connected and encrypted"
                             testing = false
                             store.reconnectNow()
                         }
@@ -361,7 +394,7 @@ struct SettingsView: View {
                             var a = account; a.me = v
                             dismiss(); onChange(a)
                         })) {
-                        ForEach(Config.people, id: \.self) { p in Text("\(Config.avatar(p)) \(p)").tag(p) }
+                        ForEach(Config.people, id: \.self) { p in Text(p).tag(p) }
                     }
                     .pickerStyle(.segmented)
                 } header: { Text("This phone belongs to") }

@@ -16,13 +16,13 @@ struct BuzzPattern: Codable, Identifiable, Equatable {
 
 enum Buzz {
     static let presets: [BuzzPattern] = [
-        BuzzPattern(id: "miss", name: "Miss you", emoji: "💗", times: [0, 0.22, 0.72, 0.94]),
-        BuzzPattern(id: "heart", name: "Heartbeat", emoji: "❤️", times: [0, 0.18, 0.9, 1.08, 1.8, 1.98]),
-        BuzzPattern(id: "think", name: "Thinking of you", emoji: "💭", times: [0, 0.15, 0.3]),
-        BuzzPattern(id: "hug", name: "Hug", emoji: "🤗", times: [0, 0.6, 1.2]),
-        BuzzPattern(id: "call", name: "Call me", emoji: "📞", times: [0, 0.12, 0.24, 0.36, 1.0, 1.12, 1.24, 1.36]),
+        BuzzPattern(id: "miss", name: "Miss you", emoji: "heart.fill", times: [0, 0.22, 0.72, 0.94]),
+        BuzzPattern(id: "heart", name: "Heartbeat", emoji: "waveform.path.ecg", times: [0, 0.18, 0.9, 1.08, 1.8, 1.98]),
+        BuzzPattern(id: "think", name: "Thinking of you", emoji: "bubble.left.fill", times: [0, 0.15, 0.3]),
+        BuzzPattern(id: "hug", name: "Hug", emoji: "person.2.fill", times: [0, 0.6, 1.2]),
+        BuzzPattern(id: "call", name: "Call me", emoji: "phone.fill", times: [0, 0.12, 0.24, 0.36, 1.0, 1.12, 1.24, 1.36]),
     ]
-    static let message = BuzzPattern(id: "msg", name: "Short double", emoji: "💬", times: [0, 0.15])
+    static let message = BuzzPattern(id: "msg", name: "Short double", emoji: "bubble.left.fill", times: [0, 0.15])
 
     static func custom() -> [BuzzPattern] {
         guard let d = UserDefaults.standard.data(forKey: "customBuzz"),
@@ -141,13 +141,14 @@ enum PhotoFilter: String, CaseIterable, Identifiable {
 // MARK: - Main: owns the connection, shows the tabs, pushes the chat
 
 private struct MomentGroup: Identifiable { let id = UUID(); let items: [Moment]; var start = 0 }
+private struct MemoryViewer: Identifiable { let id = UUID(); let image: UIImage }
 
 struct MainView: View {
     let account: Account
     let onChange: (Account?) -> Void
     @StateObject private var store: ChatStore
     @Environment(\.scenePhase) private var phase
-    @AppStorage("theme2") private var themeID = "blush"
+    @AppStorage("theme2") private var themeID = "rose"
     @AppStorage("appearance") private var appearance = 0
     @AppStorage("nudgeID") private var nudgeID = "miss"
     @AppStorage("customBuzz") private var customData = Data()
@@ -155,9 +156,13 @@ struct MainView: View {
     @State private var tab = 0
     @State private var openChat = false
     @State private var showPatterns = false
-    @State private var recordPattern = false
+    @State private var showSince = false
+    @State private var showStudio = false
+    @ObservedObject private var book = AvatarBook.shared
     @State private var composing = false
+    @State private var newDate = false
     @State private var viewing: MomentGroup?
+    @State private var memory: MemoryViewer?
     @State private var toast: String?
     @State private var pulse = false
     @State private var stayTimer: Task<Void, Never>?
@@ -175,41 +180,38 @@ struct MainView: View {
     }
     private var nudge: BuzzPattern { Buzz.find(nudgeID) ?? Buzz.presets[0] }
     private var seen: Set<Int> { Set(seenRaw.split(separator: ",").compactMap { Int($0) }) }
-    private var freshInstants: Int { store.liveMoments(of: store.peer).filter { !seen.contains($0.id) }.count }
+    private var freshMoments: Int { store.liveMoments(of: store.peer).filter { !seen.contains($0.id) }.count }
 
     var body: some View {
         NavigationView {
             ZStack(alignment: .top) {
                 TabView(selection: $tab) {
-                    chatsTab
-                        .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right.fill") }
+                    usTab
+                        .tabItem { Label("Us", systemImage: "heart.fill") }
                         .badge(store.unread)
                         .tag(0)
-                    instantsTab
-                        .tabItem { Label("Instants", systemImage: "sparkles") }
-                        .badge(freshInstants)
+                    momentsTab
+                        .tabItem { Label("Moments", systemImage: "photo.on.rectangle.angled") }
+                        .badge(freshMoments)
                         .tag(1)
                     DatesTab(store: store, theme: theme)
                         .tabItem { Label("Dates", systemImage: "calendar") }
                         .badge(store.upcoming.first?.daysLeft() == 0 ? 1 : 0)
                         .tag(2)
-                    buzzTab
-                        .tabItem { Label("Buzz", systemImage: "heart.circle.fill") }
-                        .tag(3)
                     SettingsView(store: store, themeID: $themeID, appearance: $appearance,
                                  account: account, onChange: onChange, inSheet: false)
-                        .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-                        .tag(4)
+                        .tabItem { Label("You", systemImage: "person.crop.circle") }
+                        .tag(3)
                 }
                 NavigationLink(destination: ChatView(store: store, account: account, onChange: onChange),
                                isActive: $openChat) { EmptyView() }
                     .hidden()
                 if let t = toast {
-                    Text(t)
-                        .font(.subheadline.bold())
+                    Label(t, systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 18).padding(.vertical, 12)
                         .background(Capsule().fill(Color.card))
-                        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+                        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
                         .padding(.top, 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
@@ -218,28 +220,41 @@ struct MainView: View {
         }
         .navigationViewStyle(.stack)
         .tint(theme.accent)
-        .font(.system(.body, design: .rounded))
         .preferredColorScheme(scheme)
         .sheet(isPresented: $showPatterns) { PatternsView(theme: theme).preferredColorScheme(scheme) }
-        .sheet(isPresented: $recordPattern) {
-            PatternRecorder(theme: theme) { p in
-                customData = (try? JSONEncoder().encode(Buzz.custom() + [p])) ?? customData
-                nudgeID = p.id
+        .sheet(isPresented: $showStudio) {
+            AvatarStudio(store: store, theme: theme).preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $showSince) {
+            SinceEditor(theme: theme, current: store.togetherSince.flatMap { CalKit.date($0) }) { d in
+                store.setTogetherSince(d)
+                show("Anniversary saved")
             }
             .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $newDate) {
+            EventEditor(draft: EventDraft(), theme: theme,
+                        onSave: { e in
+                            store.saveEvent(id: nil, title: e.title, emoji: e.emoji, date: e.date,
+                                            yearly: e.yearly, remind: e.remind < 0 ? nil : e.remind)
+                            show("Date added")
+                        },
+                        onDelete: { _ in })
+                .preferredColorScheme(scheme)
         }
         .fullScreenCover(isPresented: $composing) {
             InstantComposer(theme: theme, peer: store.peer) { img, caption in
                 store.postMoment(img, caption: caption)
-                show("Instant shared ✨")
+                show("Moment shared")
             }
         }
         .fullScreenCover(item: $viewing) { g in
             MomentViewer(moments: g.items, me: store.me, theme: theme, start: g.start,
                          onSeen: { id in if !seen.contains(id) { seenRaw += (seenRaw.isEmpty ? "" : ",") + String(id) } },
-                         onHeart: { _ in store.send("❤️ Loved your instant", replyTo: nil) },
+                         onHeart: { _ in store.send("❤️ Loved your moment", replyTo: nil) },
                          onDelete: { m in store.delete(m.id) })
         }
+        .fullScreenCover(item: $memory) { m in PhotoViewer(image: m.image) }
         .onAppear {
             store.onLive = { p in
                 let away = !store.isActive
@@ -251,9 +266,7 @@ struct MainView: View {
                 } else if p.kind == "msg" {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
-                if !away && p.kind == "event" {
-                    show("📅 \(store.peer) marked \(p.emoji ?? "") \(p.text ?? "a date")")
-                }
+                if !away && p.kind == "event" { show("\(store.peer) added \(p.text ?? "a date")") }
                 if away && ["msg", "nudge", "moment", "event", "dayphoto"].contains(p.kind) {
                     LocalAlert.post(title: store.peer, body: LocalAlert.text(for: p))
                 }
@@ -274,7 +287,6 @@ struct MainView: View {
                 let mins = KeepAlive.minutes
                 stayTimer?.cancel()
                 if mins > 0 {
-                    // After the chosen time, stop to save battery; Bark takes over.
                     stayTimer = Task {
                         try? await Task.sleep(nanoseconds: UInt64(mins) * 60_000_000_000)
                         if !Task.isCancelled && !store.isActive {
@@ -293,37 +305,163 @@ struct MainView: View {
     }
 
     private func sendNudge() {
-        store.sendNudge(label: "\(nudge.emoji) \(nudge.name)", times: nudge.times)
+        store.sendNudge(label: nudge.name, times: nudge.times)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         withAnimation(.spring(response: 0.25)) { pulse = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { withAnimation(.spring()) { pulse = false } }
-        show("\(nudge.emoji) \(nudge.name) sent to \(store.peer)")
+        show("\(nudge.name) sent to \(store.peer)")
     }
 
-    private func tabTitle(_ title: String, @ViewBuilder trailing: () -> some View) -> some View {
-        HStack {
-            Text(title).font(.system(size: 32, weight: .heavy, design: .rounded))
-            Spacer()
-            trailing()
+    private func pageTitle(_ title: String, subtitle: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let s = subtitle {
+                Text(s).font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+            }
+            Text(title).font(.system(size: 32, weight: .bold, design: .rounded))
         }
-        .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func circleButton(_ icon: String, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(theme.accent)
-                .frame(width: 38, height: 38)
-                .background(Circle().fill(theme.accent.opacity(0.12)))
+    // MARK: Us (home)
+
+    private var presence: (String, Color) {
+        if store.peerTyping { return ("\(store.peer) is typing…", theme.accent) }
+        if !store.connected { return (store.problem ?? "Connecting…", .orange) }
+        if store.peerOnline { return ("\(store.peer) is online", .green) }
+        if let d = store.peerLastSeen {
+            let t = Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
+                : d.formatted(.dateTime.day().month(.abbreviated))
+            return ("Last seen \(t)", .gray)
         }
+        return ("End-to-end encrypted", .gray)
     }
 
-    // MARK: Chats tab
+    private var greeting: String {
+        let h = Calendar.current.component(.hour, from: Date())
+        return h < 12 ? "Good morning, \(store.me)" : h < 18 ? "Good afternoon, \(store.me)" : "Good evening, \(store.me)"
+    }
+
+    private var usTab: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                pageTitle("Us", subtitle: greeting)
+                    .padding(.top, 8)
+
+                // Couple card: your avatars together
+                VStack(spacing: 14) {
+                    ZStack(alignment: .topTrailing) {
+                        CoupleScene(a: book.look(Config.people[0]), b: book.look(Config.people[1]),
+                                    pose: book.pose, place: book.place)
+                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .onTapGesture { showStudio = true }
+                        Button { showStudio = true } label: {
+                            Label("Edit", systemImage: "paintbrush.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Capsule().fill(.ultraThinMaterial))
+                        }
+                        .padding(10)
+                    }
+                    Text("\(store.me) & \(store.peer)").font(.system(size: 20, weight: .bold, design: .rounded))
+                    if let d = store.daysTogether, d >= 0 {
+                        VStack(spacing: 2) {
+                            Text("\(d)")
+                                .font(.system(size: 46, weight: .heavy, design: .rounded))
+                                .foregroundStyle(theme.gradient)
+                            Text(d == 1 ? "day together" : "days together")
+                                .font(.subheadline.weight(.medium)).foregroundColor(.secondary)
+                        }
+                    } else {
+                        Button { showSince = true } label: {
+                            Label("Add the day you got together", systemImage: "calendar.badge.plus")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .background(Capsule().fill(theme.soft))
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Circle().fill(presence.1).frame(width: 8, height: 8)
+                        Text(presence.0).font(.caption.weight(.medium)).foregroundColor(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .pairCard(padding: 12, radius: 28)
+                .onLongPressGesture { showSince = true }
+
+                // Messages
+                Button { openChat = true } label: { messageCard }
+                    .buttonStyle(.plain)
+
+                // Quick actions
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    actionTile(icon: "heart.fill", title: nudge.name, subtitle: "Hold for patterns", filled: true) {
+                        sendNudge()
+                    }
+                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in showPatterns = true })
+                    actionTile(icon: "bubble.left.and.bubble.right.fill", title: "Message", subtitle: "Open chat") {
+                        openChat = true
+                    }
+                    actionTile(icon: "camera.fill", title: "Moment", subtitle: "Share a photo") { composing = true }
+                    actionTile(icon: "calendar.badge.plus", title: "Add a date", subtitle: "Plan something") { newDate = true }
+                }
+
+                // Next date
+                if let e = store.upcoming.first {
+                    Button { tab = 2 } label: {
+                        HStack(spacing: 14) {
+                            IconBadge(icon: e.emoji, color: theme.accent, size: 48)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Next up").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                                Text(e.title).font(.headline).lineLimit(1)
+                                Text(e.nextDate()?.formatted(.dateTime.weekday(.wide).day().month(.wide)) ?? "")
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            VStack(spacing: 0) {
+                                let d = e.daysLeft() ?? 0
+                                Text(d == 0 ? "Today" : "\(d)")
+                                    .font(.system(size: d == 0 ? 18 : 28, weight: .heavy, design: .rounded))
+                                    .foregroundColor(theme.accent)
+                                if d > 0 { Text(d == 1 ? "day" : "days").font(.caption2.weight(.semibold)).foregroundColor(.secondary) }
+                            }
+                        }
+                        .pairCard()
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Recent moments
+                let recent = Array((store.moments.filter { $0.isLive }).suffix(10).reversed())
+                if !recent.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "Today's moments", action: "See all") { tab = 1 }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(recent) { m in
+                                    Button { viewing = MomentGroup(items: store.moments.filter { $0.isLive && $0.sender == m.sender },
+                                                                   start: store.moments.filter { $0.isLive && $0.sender == m.sender }.firstIndex(of: m) ?? 0) } label: {
+                                        momentThumb(m, width: 96, height: 128)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .pairCard()
+                }
+
+                Label("Private and end-to-end encrypted", systemImage: "lock.fill")
+                    .font(.caption).foregroundColor(.secondary)
+                    .padding(.top, 4)
+            }
+            .padding(.horizontal, 16).padding(.bottom, 24)
+        }
+        .background(Color.page.ignoresSafeArea())
+    }
 
     private var lastText: String {
         if store.peerTyping { return "typing…" }
-        guard let m = store.messages.last(where: { $0.deleted != true }) else { return "Tap to say hi 👋" }
+        guard let m = store.messages.last(where: { $0.deleted != true }) else { return "Say hello" }
         return (m.sender == store.me && m.buzz == nil ? "You: " : "") + m.preview
     }
     private var lastTime: String {
@@ -334,96 +472,18 @@ struct MainView: View {
         return d.formatted(.dateTime.day().month(.abbreviated))
     }
 
-    private var chatsTab: some View {
-        ZStack(alignment: .bottomTrailing) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    tabTitle("Chats") { circleButton("camera.fill") { composing = true } }
-                    if !store.connected, let p = store.problem {
-                        Label(p, systemImage: "wifi.exclamationmark")
-                            .font(.footnote.weight(.semibold)).foregroundColor(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(Capsule().fill(Color.orange))
-                            .padding(.horizontal, 20).padding(.bottom, 6)
-                            .onTapGesture { store.reconnectNow() }
-                    }
-                    // Instants strip (like stories)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 18) {
-                            storyCircle(store.me)
-                            storyCircle(store.peer)
-                        }
-                        .padding(.horizontal, 20).padding(.vertical, 10)
-                    }
-                    Divider().padding(.leading, 20)
-                    // The chat
-                    Button { openChat = true } label: { chatRow }
-                        .buttonStyle(.plain)
-                    Divider().padding(.leading, 92)
-                    // Next special date
-                    if let e = store.upcoming.first {
-                        Button { tab = 2 } label: {
-                            HStack(spacing: 12) {
-                                Text(e.emoji).font(.system(size: 28))
-                                    .frame(width: 48, height: 48)
-                                    .background(Circle().fill(theme.start.opacity(0.12)))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(e.title).font(.subheadline.bold()).lineLimit(1)
-                                    Text(e.nextDate()?.formatted(.dateTime.weekday(.wide).day().month(.wide)) ?? "")
-                                        .font(.caption).foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                Text(CalKit.countdown(e.daysLeft() ?? 0))
-                                    .font(.caption.bold()).foregroundColor(.white)
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .background(Capsule().fill(theme.gradient))
-                            }
-                            .padding(12)
-                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.start.opacity(0.07)))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 20).padding(.top, 16)
-                    }
-                    // Quick actions
-                    HStack(spacing: 10) {
-                        quickAction("\(nudge.emoji) \(nudge.name)", filled: true) { sendNudge() }
-                        quickAction("📷 Instant", filled: false) { composing = true }
-                    }
-                    .padding(.horizontal, 20).padding(.top, 18)
-                    Label("Your messages are end-to-end encrypted", systemImage: "lock.fill")
-                        .font(.caption).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 26)
-                }
-                .padding(.bottom, 90)
-            }
-            // Floating Miss you button
-            Button { sendNudge() } label: {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 58, height: 58)
-                    .background(Circle().fill(theme.gradient))
-                    .shadow(color: theme.start.opacity(0.45), radius: 10, y: 5)
-                    .scaleEffect(pulse ? 1.18 : 1)
-            }
-            .padding(20)
-        }
-        .background(Color.card.ignoresSafeArea())
-    }
-
-    private var chatRow: some View {
+    private var messageCard: some View {
         HStack(spacing: 14) {
             ZStack(alignment: .bottomTrailing) {
-                Avatar(name: store.peer, size: 58)
+                Avatar(name: store.peer, size: 52)
                 if store.peerOnline {
-                    Circle().fill(Color.green).frame(width: 14, height: 14)
+                    Circle().fill(Color.green).frame(width: 13, height: 13)
                         .overlay(Circle().stroke(Color.card, lineWidth: 2.5))
                 }
             }
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(store.peer).font(.system(size: 17, weight: .bold, design: .rounded))
+                    Text(store.peer).font(.headline)
                     Spacer()
                     Text(lastTime).font(.caption)
                         .foregroundColor(store.unread > 0 ? theme.accent : .secondary)
@@ -433,7 +493,7 @@ struct MainView: View {
                        !store.peerTyping {
                         Ticks(read: m.id <= store.peerReadUpTo, onBubble: false, accent: theme.accent)
                     }
-                    Text(lastText).font(.subheadline).lineLimit(2)
+                    Text(lastText).font(.subheadline).lineLimit(1)
                         .foregroundColor(store.peerTyping ? theme.accent : .secondary)
                     Spacer()
                     if store.unread > 0 {
@@ -441,129 +501,165 @@ struct MainView: View {
                             .font(.caption.bold()).foregroundColor(.white)
                             .frame(minWidth: 22, minHeight: 22)
                             .padding(.horizontal, 3)
-                            .background(Capsule().fill(theme.gradient))
+                            .background(Capsule().fill(theme.accent))
+                    } else {
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
                     }
                 }
             }
         }
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        .contentShape(Rectangle())
+        .pairCard()
     }
 
-    private func quickAction(_ title: String, filled: Bool, _ act: @escaping () -> Void) -> some View {
+    private func actionTile(icon: String, title: String, subtitle: String, filled: Bool = false,
+                            _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            Text(title)
-                .font(.subheadline.bold())
-                .lineLimit(1)
-                .foregroundColor(filled ? .white : theme.accent)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Capsule().fill(filled ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(theme.accent.opacity(0.12))))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func storyCircle(_ name: String) -> some View {
-        let list = store.liveMoments(of: name)
-        let mine = name == store.me
-        let fresh = !mine && list.contains { !seen.contains($0.id) }
-        return Button {
-            if list.isEmpty { if mine { composing = true } } else { viewing = MomentGroup(items: list) }
-        } label: {
-            VStack(spacing: 6) {
-                ZStack(alignment: .bottomTrailing) {
-                    Group {
-                        if let last = list.last, let ui = ImageCache.get("mo\(last.id)", last.image) {
-                            Image(uiImage: ui).resizable().scaledToFill()
-                        } else {
-                            Avatar(name: name, size: 62)
-                        }
-                    }
-                    .frame(width: 62, height: 62)
-                    .clipShape(Circle())
-                    .padding(3)
-                    .overlay(Circle().stroke(fresh ? AnyShapeStyle(theme.gradient)
-                                             : AnyShapeStyle(Color.primary.opacity(list.isEmpty ? 0.08 : 0.25)),
-                                             lineWidth: 2.5))
-                    if mine {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 21))
-                            .foregroundColor(theme.accent)
-                            .background(Circle().fill(Color.card))
-                    }
+            VStack(alignment: .leading, spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(filled ? theme.accent : .white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(filled ? AnyShapeStyle(Color.white) : AnyShapeStyle(theme.gradient)))
+                    .scaleEffect(filled && pulse ? 1.15 : 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).lineLimit(1)
+                    Text(subtitle).font(.caption).lineLimit(1)
+                        .foregroundColor(filled ? .white.opacity(0.85) : .secondary)
                 }
-                Text(mine ? (store.postingMoment ? "Posting…" : "My instant") : name)
-                    .font(.caption.weight(fresh ? .bold : .medium))
-                    .foregroundColor(fresh ? theme.accent : .primary)
             }
+            .foregroundColor(filled ? .white : .primary)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(filled ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.card)))
+            .shadow(color: filled ? theme.start.opacity(0.3) : .black.opacity(0.05), radius: 12, y: 4)
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: Instants tab
+    private func momentThumb(_ m: Moment, width: CGFloat, height: CGFloat) -> some View {
+        Color.field
+            .frame(width: width, height: height)
+            .overlay(Group {
+                if let ui = ImageCache.get("mo\(m.id)", m.image) { Image(uiImage: ui).resizable().scaledToFill() }
+            })
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(alignment: .bottomLeading) {
+                Avatar(name: m.sender, size: 24)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                    .padding(6)
+            }
+            .overlay(alignment: .topTrailing) {
+                if m.sender != store.me && !seen.contains(m.id) {
+                    Circle().fill(theme.accent).frame(width: 10, height: 10)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5)).padding(7)
+                }
+            }
+    }
 
-    private var instantsTab: some View {
+    // MARK: Moments (24-hour photos + photos saved on your calendar)
+
+    private var momentsTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                tabTitle("Instants") { circleButton("camera.fill") { composing = true } }
+                pageTitle("Moments", subtitle: "Shared for 24 hours")
+                    .padding(.top, 8)
+
                 Button { composing = true } label: {
                     HStack(spacing: 14) {
-                        Image(systemName: "camera.fill").font(.title2)
-                            .frame(width: 54, height: 54)
-                            .background(Circle().fill(Color.white.opacity(0.22)))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Share an instant").font(.headline)
-                            Text("Photo + Bright or Glow filter · gone in 24h").font(.caption).opacity(0.9)
+                        Image(systemName: "camera.fill").font(.system(size: 20, weight: .semibold))
+                            .frame(width: 48, height: 48)
+                            .background(Circle().fill(Color.white.opacity(0.2)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Share a moment").font(.headline)
+                            Text("Bright, Glow or B&W filter").font(.caption).opacity(0.9)
                         }
                         Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.bold())
+                        Image(systemName: "chevron.right").font(.footnote.weight(.bold))
                     }
                     .foregroundColor(.white)
                     .padding(16)
                     .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(theme.gradient))
+                    .shadow(color: theme.start.opacity(0.3), radius: 12, y: 4)
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 20)
 
-                instantGrid(store.peer)
-                instantGrid(store.me)
+                momentSection(store.peer)
+                momentSection(store.me)
+
+                let memories = Array(store.dayPhotos.suffix(30).reversed())
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeader(title: "Memories", action: "Calendar") { tab = 2 }
+                    if memories.isEmpty {
+                        Text("Photos you save on calendar days collect here.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                            .padding(.vertical, 8)
+                    } else {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                            ForEach(memories) { p in
+                                Button {
+                                    if let ui = ImageCache.get("dp\(p.id)", p.image) { memory = MemoryViewer(image: ui) }
+                                } label: {
+                                    Color.field
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay(Group {
+                                            if let ui = ImageCache.get("dp\(p.id)", p.image) {
+                                                Image(uiImage: ui).resizable().scaledToFill()
+                                            }
+                                        })
+                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .overlay(alignment: .bottomLeading) {
+                                            Text(CalKit.date(p.day)?.formatted(.dateTime.day().month(.abbreviated)) ?? "")
+                                                .font(.caption2.weight(.semibold)).foregroundColor(.white)
+                                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                                .background(Capsule().fill(Color.black.opacity(0.45)))
+                                                .padding(6)
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .pairCard()
             }
-            .padding(.bottom, 30)
+            .padding(.horizontal, 16).padding(.bottom, 24)
         }
-        .background(Color.card.ignoresSafeArea())
+        .background(Color.page.ignoresSafeArea())
     }
 
-    private func instantGrid(_ name: String) -> some View {
+    private func momentSection(_ name: String) -> some View {
         let list = store.liveMoments(of: name)
+        let mine = name == store.me
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Avatar(name: name, size: 28)
-                Text(name == store.me ? "Yours" : name).font(.headline)
+                Avatar(name: name, size: 26)
+                Text(mine ? "Yours" : name).font(.headline)
+                if mine && store.postingMoment {
+                    ProgressView().scaleEffect(0.7)
+                }
                 Spacer()
-                Text("\(list.count)").font(.caption).foregroundColor(.secondary)
+                Text(list.isEmpty ? "" : "\(list.count)").font(.caption).foregroundColor(.secondary)
             }
             if list.isEmpty {
-                Text(name == store.me ? "You haven't shared an instant today." : "\(name) hasn't shared an instant today.")
+                Text(mine ? "You haven't shared a moment today." : "\(name) hasn't shared a moment today.")
                     .font(.subheadline).foregroundColor(.secondary)
-                    .padding(.vertical, 18)
-                    .frame(maxWidth: .infinity)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.field))
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { i, m in
                         Button { viewing = MomentGroup(items: list, start: i) } label: {
                             Color.field
                                 .aspectRatio(0.75, contentMode: .fit)
-                                .overlay(
-                                    Group {
-                                        if let ui = ImageCache.get("mo\(m.id)", m.image) {
-                                            Image(uiImage: ui).resizable().scaledToFill()
-                                        }
-                                    })
+                                .overlay(Group {
+                                    if let ui = ImageCache.get("mo\(m.id)", m.image) {
+                                        Image(uiImage: ui).resizable().scaledToFill()
+                                    }
+                                })
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .overlay(alignment: .topTrailing) {
-                                    if name != store.me && !seen.contains(m.id) {
-                                        Circle().fill(theme.gradient).frame(width: 12, height: 12).padding(8)
+                                    if !mine && !seen.contains(m.id) {
+                                        Circle().fill(theme.accent).frame(width: 10, height: 10)
+                                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5)).padding(7)
                                     }
                                 }
                         }
@@ -572,95 +668,40 @@ struct MainView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .pairCard()
     }
+}
 
-    // MARK: Buzz tab
+// MARK: - Anniversary
 
-    private var buzzTab: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                tabTitle("Buzz") { circleButton("slider.horizontal.3") { showPatterns = true } }
-                VStack(spacing: 14) {
-                    Button { sendNudge() } label: {
-                        ZStack {
-                            Circle().fill(theme.start.opacity(0.15)).frame(width: 210, height: 210)
-                            Circle().fill(theme.gradient).frame(width: 160, height: 160)
-                                .shadow(color: theme.start.opacity(0.45), radius: 18, y: 8)
-                            VStack(spacing: 4) {
-                                Text(nudge.emoji).font(.system(size: 50))
-                                Text("Tap").font(.caption.bold()).foregroundColor(.white.opacity(0.9))
-                            }
-                        }
-                        .scaleEffect(pulse ? 1.08 : 1)
-                    }
-                    .buttonStyle(.plain)
-                    Text("Send \(nudge.name)").font(.title2.bold())
-                    Text("\(store.peer)'s phone vibrates in this pattern").font(.subheadline).foregroundColor(.secondary)
-                    BuzzDots(times: nudge.times, color: theme.accent)
-                }
-                .padding(.top, 6)
+struct SinceEditor: View {
+    let theme: Theme
+    let current: Date?
+    var onSave: (Date) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var date = Date()
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Patterns").font(.headline).padding(.horizontal, 20)
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                        ForEach(Buzz.all) { p in
-                            Button { nudgeID = p.id; Buzz.play(p.times) } label: {
-                                HStack(spacing: 8) {
-                                    Text(p.emoji).font(.title3)
-                                    Text(p.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(12)
-                                .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(p.id == nudgeID ? theme.accent.opacity(0.16) : Color.field))
-                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(p.id == nudgeID ? theme.accent : Color.clear, lineWidth: 1.5))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        Button { recordPattern = true } label: {
-                            Label("Make your own", systemImage: "plus")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(theme.accent)
-                                .frame(maxWidth: .infinity)
-                                .padding(12)
-                                .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(theme.accent.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [5])))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 20)
-                }
-
-                let recent = Array(store.messages.filter { $0.buzz != nil }.suffix(8).reversed())
-                if !recent.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Recent").font(.headline).padding(.bottom, 8)
-                        ForEach(recent) { m in
-                            Button { Buzz.play(m.buzz ?? []) } label: {
-                                HStack {
-                                    Text(m.text).font(.subheadline.weight(.semibold))
-                                    Text(m.sender == store.me ? "you sent" : "from \(m.sender)")
-                                        .font(.caption).foregroundColor(.secondary)
-                                    Spacer()
-                                    Text(m.date.formatted(date: .omitted, time: .shortened))
-                                        .font(.caption).foregroundColor(.secondary)
-                                    Image(systemName: "waveform").foregroundColor(theme.accent)
-                                }
-                                .padding(.vertical, 10)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Divider()
-                        }
-                    }
-                    .padding(.horizontal, 20)
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    DatePicker("Together since", selection: $date, in: ...Date(), displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                } footer: {
+                    Text("Shown on both phones as your days-together counter.")
                 }
             }
-            .padding(.bottom, 30)
+            .navigationTitle("Your anniversary")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { onSave(date); dismiss() }.font(.headline)
+                }
+            }
+            .onAppear { if let c = current { date = c } }
         }
-        .background(Color.card.ignoresSafeArea())
+        .tint(theme.accent)
     }
 }
 
@@ -669,7 +710,7 @@ struct MainView: View {
 struct InstantComposer: View {
     let theme: Theme
     let peer: String
-    var heading = "New instant"
+    var heading = "New moment"
     var blurb: String? = nil
     var shareLabel: String? = nil
     var onPost: (UIImage, String) -> Void
@@ -743,7 +784,7 @@ struct InstantComposer: View {
                     HStack { Spacer(); Button { dismiss() } label: { Image(systemName: "xmark").font(.title3.bold()) } }
                         .padding(.horizontal, 18)
                     Spacer()
-                    Image(systemName: "sparkles").font(.system(size: 46)).foregroundColor(theme.accent)
+                    Image(systemName: "camera.aperture").font(.system(size: 46, weight: .light)).foregroundColor(theme.accent)
                     Text(heading).font(.system(size: 30, weight: .heavy, design: .rounded))
                     Text(blurb ?? "Share a moment with \(peer).\nIt disappears after 24 hours.")
                         .multilineTextAlignment(.center).opacity(0.75)
@@ -763,7 +804,6 @@ struct InstantComposer: View {
                 .padding(.horizontal, 24).padding(.bottom, 24)
             }
         }
-        .font(.system(.body, design: .rounded))
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker(isPresented: $showCamera) { use($0) }.ignoresSafeArea()
         }
@@ -864,7 +904,6 @@ struct MomentViewer: View {
             .foregroundColor(.white)
             .padding(16)
         }
-        .font(.system(.body, design: .rounded))
         .onAppear { index = min(start, moments.count - 1); onSeen(moments[index].id) }
         .confirmationDialog("Delete this instant?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { onDelete(m); dismiss() }
@@ -940,12 +979,11 @@ struct PatternsView: View {
             }
         }
         .tint(theme.accent)
-        .font(.system(.body, design: .rounded))
     }
 
     private func row(_ p: BuzzPattern) -> some View {
         HStack(spacing: 12) {
-            Text(p.emoji).font(.title2)
+            IconBadge(icon: p.emoji, color: theme.accent, size: 42)
             VStack(alignment: .leading, spacing: 6) {
                 Text(p.name).font(.headline)
                 BuzzDots(times: p.times, color: theme.accent)
@@ -968,9 +1006,10 @@ struct PatternRecorder: View {
     @State private var times: [Double] = []
     @State private var start: Date?
     @State private var name = ""
-    @State private var emoji = "💗"
+    @State private var emoji = "heart.fill"
     @State private var pressed = false
-    private let emojis = ["💗", "❤️", "🥰", "🤗", "💭", "😘", "🔥", "👋", "📞", "🌙", "⭐️", "🫶"]
+    private let emojis = ["heart.fill", "sparkles", "moon.fill", "sun.max.fill", "star.fill", "bolt.fill",
+                          "flame.fill", "hand.wave.fill", "phone.fill", "bubble.left.fill", "music.note", "leaf.fill"]
 
     var body: some View {
         NavigationView {
@@ -1013,7 +1052,8 @@ struct PatternRecorder: View {
                         HStack(spacing: 8) {
                             ForEach(emojis, id: \.self) { e in
                                 Button { emoji = e } label: {
-                                    Text(e).font(.system(size: 28)).frame(width: 46, height: 46)
+                                    Glyph(value: e, size: 20, color: emoji == e ? theme.accent : .secondary)
+                                        .frame(width: 46, height: 46)
                                         .background(Circle().fill(emoji == e ? theme.accent.opacity(0.18) : Color.clear))
                                 }
                             }
@@ -1039,7 +1079,6 @@ struct PatternRecorder: View {
             }
         }
         .tint(theme.accent)
-        .font(.system(.body, design: .rounded))
     }
 
     private func tap() {
