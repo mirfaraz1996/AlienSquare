@@ -82,22 +82,39 @@ enum Vault {
 
 /// What's inside each encrypted event.
 struct Payload: Codable {
-    var kind: String            // "msg" or "react"
+    var kind: String            // "msg", "react", "edit" or "delete"
     var text: String? = nil
     var replyTo: Int? = nil
     var target: Int? = nil      // message being reacted to
     var emoji: String? = nil    // "" removes the reaction
     var image: Data? = nil      // small JPEG
+    var sticker: String? = nil  // sticker id
+    var audio: Data? = nil      // voice note (AAC)
+    var duration: Double? = nil
 }
 
 struct Msg: Identifiable, Equatable, Codable {
     let id: Int
     let sender: String
     let date: Date
-    let text: String
+    var text: String
     let replyTo: Int?
     var reactions: [String: String] = [:]   // person -> emoji
     var image: Data? = nil
+    var sticker: String? = nil
+    var audio: Data? = nil
+    var duration: Double? = nil
+    var edited: Bool? = nil
+    var deleted: Bool? = nil
+
+    /// One-line description, used in reply previews.
+    var preview: String {
+        if deleted == true { return "Deleted message" }
+        if audio != nil { return "🎤 Voice message" }
+        if let s = sticker { return "\(Stickers.find(s)?.emoji ?? "✨") Sticker" }
+        if image != nil && text.isEmpty { return "📷 Photo" }
+        return text
+    }
 }
 
 /// A message typed but not yet confirmed by the server (offline queue).
@@ -107,6 +124,8 @@ struct Pending: Identifiable, Codable {
     let text: String
     let image: Data?
     let replyTo: Int?
+    var sticker: String? = nil
+    var audio: Data? = nil
 }
 
 private struct Cache: Codable {
@@ -126,6 +145,8 @@ private struct Incoming: Codable {
     var from: String?
     var upTo: Int?
     var tmp: String?
+    var online: [String]?
+    var seen: [String: Double]?
 }
 
 enum Photo {
@@ -143,34 +164,6 @@ enum Photo {
         }
         return nil
     }
-}
-
-// MARK: - Themes
-
-enum AppTheme: String, CaseIterable, Identifiable {
-    case peach, ocean, lavender, mint, night
-    var id: String { rawValue }
-    var name: String { rawValue.capitalized }
-    var accent: Color {
-        switch self {
-        case .peach: return Color(hex: 0xFF6F91)
-        case .ocean: return Color(hex: 0x2F86F6)
-        case .lavender: return Color(hex: 0x8A63F2)
-        case .mint: return Color(hex: 0x14A37F)
-        case .night: return Color(hex: 0xFF5C8A)
-        }
-    }
-    var background: Color {
-        switch self {
-        case .peach: return Color(hex: 0xFFF5F7)
-        case .ocean: return Color(hex: 0xF0F6FF)
-        case .lavender: return Color(hex: 0xF6F2FF)
-        case .mint: return Color(hex: 0xEFFAF5)
-        case .night: return Color(hex: 0x111117)
-        }
-    }
-    var bubble: Color { self == .night ? Color(hex: 0x23232D) : .white }
-    var isDark: Bool { self == .night }
 }
 
 extension Color {
@@ -191,6 +184,8 @@ final class ChatStore: ObservableObject {
     @Published var peerReadUpTo = 0
     @Published var connected = false
     @Published var problem: String?
+    @Published var peerOnline = false
+    @Published var peerLastSeen: Date?
 
     let me: String
     let peer: String
@@ -235,7 +230,7 @@ final class ChatStore: ObservableObject {
 
     private var cacheURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("pair-v2-\(me).json")
+            .appendingPathComponent("pair-v3-\(me).json")
     }
 
     private func load() {
@@ -304,6 +299,7 @@ final class ChatStore: ObservableObject {
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         connected = false
+        peerOnline = false
     }
 
     private func listen(_ s: URLSessionWebSocketTask) {
@@ -350,14 +346,20 @@ final class ChatStore: ObservableObject {
             if let tmp = inc.tmp { pending.removeAll { $0.id == tmp } }
             if let r = inc.row {
                 apply(r)
-                if r.sender == peer { peerTyping = false }
+                if r.sender == peer { peerTyping = false; peerOnline = true }
                 markRead()
             }
             scheduleSave()
         case "read":
             if inc.from == peer, let u = inc.upTo { peerReadUpTo = max(peerReadUpTo, u) }
         case "typing":
-            if inc.from == peer { showTyping() }
+            if inc.from == peer { showTyping(); peerOnline = true }
+        case "presence":
+            let wasOnline = peerOnline
+            peerOnline = (inc.online ?? []).contains(peer)
+            if let ts = inc.seen?["seen:" + peer] { peerLastSeen = Date(timeIntervalSince1970: ts / 1000) }
+            if wasOnline && !peerOnline && peerLastSeen == nil { peerLastSeen = Date() }
+            if !peerOnline { peerTyping = false }
         default: break
         }
     }
@@ -370,7 +372,22 @@ final class ChatStore: ObservableObject {
         case "msg":
             messages.append(Msg(id: r.id, sender: r.sender,
                                 date: Date(timeIntervalSince1970: r.ts / 1000),
-                                text: p.text ?? "", replyTo: p.replyTo, image: p.image))
+                                text: p.text ?? "", replyTo: p.replyTo, image: p.image,
+                                sticker: p.sticker, audio: p.audio, duration: p.duration))
+        case "edit":
+            if let t = p.target, let i = messages.firstIndex(where: { $0.id == t }), messages[i].sender == r.sender {
+                messages[i].text = p.text ?? ""
+                messages[i].edited = true
+            }
+        case "delete":
+            if let t = p.target, let i = messages.firstIndex(where: { $0.id == t }), messages[i].sender == r.sender {
+                messages[i].deleted = true
+                messages[i].text = ""
+                messages[i].image = nil
+                messages[i].audio = nil
+                messages[i].sticker = nil
+                messages[i].reactions = [:]
+            }
         case "react":
             if let t = p.target, let i = messages.firstIndex(where: { $0.id == t }) {
                 let e = p.emoji ?? ""
@@ -429,10 +446,29 @@ final class ChatStore: ObservableObject {
         queue(Payload(kind: "msg", text: "", replyTo: replyTo, image: jpg))
     }
 
+    func sendSticker(_ id: String, replyTo: Int?) {
+        queue(Payload(kind: "msg", text: "", replyTo: replyTo, sticker: id))
+    }
+
+    func sendVoice(_ data: Data, duration: Double, replyTo: Int?) {
+        queue(Payload(kind: "msg", text: "", replyTo: replyTo, audio: data, duration: duration))
+    }
+
+    func edit(_ id: Int, _ text: String) {
+        guard let body = try? Vault.seal(Payload(kind: "edit", text: text, target: id), key) else { return }
+        sendRaw(["t": "ev", "body": body, "notify": false])
+    }
+
+    func delete(_ id: Int) {
+        guard let body = try? Vault.seal(Payload(kind: "delete", target: id), key) else { return }
+        sendRaw(["t": "ev", "body": body, "notify": false])
+    }
+
     /// Every message goes into the offline queue first and leaves it once the server confirms it.
     private func queue(_ p: Payload) {
         guard let body = try? Vault.seal(p, key) else { return }
-        let item = Pending(id: UUID().uuidString, body: body, text: p.text ?? "", image: p.image, replyTo: p.replyTo)
+        let item = Pending(id: UUID().uuidString, body: body, text: p.text ?? "", image: p.image,
+                           replyTo: p.replyTo, sticker: p.sticker, audio: p.audio)
         pending.append(item)
         scheduleSave()
         sendRaw(["t": "ev", "body": body, "tmp": item.id, "notify": true])

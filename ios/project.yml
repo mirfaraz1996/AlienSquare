@@ -12,14 +12,21 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Pair
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBG
+          UIImageName: LaunchLogo
         NSPhotoLibraryAddUsageDescription: Save photos from your chat.
+        NSMicrophoneUsageDescription: Record voice messages.
+        NSCameraUsageDescription: Take photos to send.
+        NSFaceIDUsageDescription: Unlock Pair with Face ID.
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pair]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yourname.pair
-        MARKETING_VERSION: "2.0"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "3.0"
+        CURRENT_PROJECT_VERSION: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"

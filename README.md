@@ -1,8 +1,10 @@
-# Pair v2: private encrypted messenger for Alien 👽 and Square 🟪
+# Pair v3: private encrypted messenger for Alien 👽 and Square 🟪
 
-Chat, photos (tap to view, pinch to zoom, save), replies (swipe right or long-press),
-emoji reactions (long-press, double-tap = ❤️), read ticks, typing bubble, day headers,
-5 themes, offline sending, auto-reconnect, end-to-end encryption.
+Chat, photos and camera, voice notes (hold the mic), stickers, full emoji keyboard with recents,
+big emojis, replies (swipe right), reactions (double-tap = ❤️), edit and delete for everyone,
+tappable links, read ticks, typing dots, online / last seen, jump-to-latest with unread count,
+6 themes with wallpapers, light / dark mode, text size, Face ID / passcode lock,
+offline sending, auto-reconnect, end-to-end encryption.
 
 ## Setup happens once
 Your setup is saved in the iPhone Keychain, which survives the weekly refresh and even a reinstall,

@@ -45,6 +45,7 @@ export class ChatRoom {
       size += r.body.length;
     }
     flush();
+    await this.presence();
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -82,8 +83,28 @@ export class ChatRoom {
     }
   }
 
-  webSocketClose(ws, code) { try { ws.close(code, "bye"); } catch {} }
-  webSocketError(ws) { try { ws.close(1011, "error"); } catch {} }
+  async webSocketClose(ws, code) {
+    try { ws.close(code, "bye"); } catch {}
+    await this.wentAway(ws);
+  }
+  async webSocketError(ws) {
+    try { ws.close(1011, "error"); } catch {}
+    await this.wentAway(ws);
+  }
+  async wentAway(ws) {
+    const [user] = this.state.getTags(ws);
+    await this.state.storage.put("seen:" + user, Date.now());
+    await this.presence(ws);
+  }
+
+  // Who's online right now, and when everyone was last seen.
+  async presence(except) {
+    const online = [...new Set(this.state.getWebSockets()
+      .filter((w) => w !== except)
+      .map((w) => this.state.getTags(w)[0]))];
+    const seen = Object.fromEntries(await this.state.storage.list({ prefix: "seen:" }));
+    this.broadcast({ t: "presence", online, seen }, except);
+  }
 
   broadcast(obj, except) {
     const s = JSON.stringify(obj);
@@ -110,6 +131,6 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname !== "/ws" && url.pathname !== "/check") return new Response("Pair server v2 is running");
-    return env.ROOM.get(env.ROOM.idFromName("pair-v3")).fetch(req);
+    return env.ROOM.get(env.ROOM.idFromName("pair-v2")).fetch(req);
   },
 };
