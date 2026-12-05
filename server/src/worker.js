@@ -1,5 +1,5 @@
-// Pair server: one private chat room on Cloudflare (Workers + Durable Objects, free plan).
-// The server never sees message text: phones send already-encrypted "body" strings.
+// Pair server v2: one private chat room on Cloudflare (Workers + Durable Objects, free plan).
+// The server never sees message text or photos: phones send already-encrypted "body" strings.
 
 export class ChatRoom {
   constructor(state, env) {
@@ -12,15 +12,28 @@ export class ChatRoom {
   }
 
   async fetch(req) {
+    const u = new URL(req.url);
+
+    // Login. The token is a one-way hash made on the phone; it can't be turned back into the key.
+    // AUTH_TOKEN in Cloudflare (optional) wins. Otherwise the first phone to connect sets it.
+    const token = u.searchParams.get("token") || "";
+    if (!/^[0-9a-f]{64}$/.test(token)) return new Response("Unauthorized", { status: 401 });
+    let expected = this.env.AUTH_TOKEN || (await this.state.storage.get("authToken"));
+    if (!expected) {
+      await this.state.storage.put("authToken", token);
+      expected = token;
+    }
+    if (token !== expected) return new Response("Unauthorized", { status: 401 });
+    if (u.pathname === "/check") return new Response("ok");
+
     if (req.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
-    const url = new URL(req.url);
-    const user = url.searchParams.get("user") || "?";
-    const since = Number(url.searchParams.get("since") || 0);
+    const user = (u.searchParams.get("user") || "?").slice(0, 32);
+    const since = Number(u.searchParams.get("since") || 0);
 
     const [client, server] = Object.values(new WebSocketPair());
-    this.state.acceptWebSocket(server, [user]); // hibernation API: free + cheap
+    this.state.acceptWebSocket(server, [user]); // hibernation API: stays free while idle
 
     // Catch the phone up on everything it missed, in chunks (WebSocket messages max out at 1 MB).
     const reads = Object.fromEntries(await this.state.storage.list({ prefix: "read:" }));
@@ -28,7 +41,8 @@ export class ChatRoom {
     const flush = () => { server.send(JSON.stringify({ t: "history", rows: batch, reads })); batch = []; size = 0; };
     for (const r of this.sql.exec("SELECT id, sender, ts, body FROM ev WHERE id > ? ORDER BY id", since)) {
       if (size + r.body.length > 700000 && batch.length) flush();
-      batch.push(r); size += r.body.length;
+      batch.push(r);
+      size += r.body.length;
     }
     flush();
 
@@ -59,10 +73,17 @@ export class ChatRoom {
       this.broadcast({ t: "read", from: user, upTo: m.upTo }, ws);
     } else if (m.t === "typing") {
       this.broadcast({ t: "typing", from: user }, ws);
+    } else if (m.t === "bark" && typeof m.url === "string") {
+      // Notification address set from the app's Settings (no Cloudflare dashboard needed).
+      if (m.url === "") await this.state.storage.delete("bark:" + user);
+      else if (/^https:\/\/\S+$/.test(m.url) && m.url.length < 300) {
+        await this.state.storage.put("bark:" + user, m.url.replace(/\/+$/, ""));
+      }
     }
   }
 
   webSocketClose(ws, code) { try { ws.close(code, "bye"); } catch {} }
+  webSocketError(ws) { try { ws.close(1011, "error"); } catch {} }
 
   broadcast(obj, except) {
     const s = JSON.stringify(obj);
@@ -71,10 +92,11 @@ export class ChatRoom {
     }
   }
 
-  // Push via the free Bark app to whoever isn't connected. No message text is sent.
+  // Alert through the free Bark app to whoever isn't connected. Never includes message text.
   async notifyOffline(sender) {
-    let keys = {};
-    try { keys = JSON.parse(this.env.BARK_KEYS || "{}"); } catch {}
+    const keys = {};
+    try { Object.assign(keys, JSON.parse(this.env.BARK_KEYS || "{}")); } catch {}
+    for (const [k, v] of await this.state.storage.list({ prefix: "bark:" })) keys[k.slice(5)] = v;
     const online = new Set(this.state.getWebSockets().map((w) => this.state.getTags(w)[0]));
     for (const [name, barkUrl] of Object.entries(keys)) {
       if (name === sender || online.has(name)) continue;
@@ -87,15 +109,7 @@ export class ChatRoom {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    const authed = !!env.AUTH_TOKEN && url.searchParams.get("token") === env.AUTH_TOKEN;
-    if (url.pathname === "/check") {
-      // Lets the app tell "wrong phrase" apart from "server unreachable".
-      if (!env.AUTH_TOKEN) return new Response("AUTH_TOKEN secret is not set on the server", { status: 503 });
-      return authed ? new Response("ok") : new Response("Unauthorized", { status: 401 });
-    }
-    if (url.pathname !== "/ws") return new Response("Pair server is running");
-    if (!authed) return new Response("Unauthorized", { status: 401 });
-    const room = env.ROOM.get(env.ROOM.idFromName("main"));
-    return room.fetch(req);
+    if (url.pathname !== "/ws" && url.pathname !== "/check") return new Response("Pair server v2 is running");
+    return env.ROOM.get(env.ROOM.idFromName("pair-v2")).fetch(req);
   },
 };

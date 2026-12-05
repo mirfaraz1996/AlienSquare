@@ -13,12 +13,13 @@ targets:
       properties:
         CFBundleDisplayName: Pair
         UILaunchScreen: {}
+        NSPhotoLibraryAddUsageDescription: Save photos from your chat.
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pair]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yourname.pair
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"

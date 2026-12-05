@@ -1,22 +1,72 @@
 import Foundation
 import CryptoKit
+import CommonCrypto
 import Security
+import Network
 import SwiftUI
 import UIKit
 
-// MARK: - Encryption (everything is sealed on the phone before it leaves)
+// MARK: - Account: saved ONCE in the Keychain.
+// The Keychain survives app refreshes and reinstalls (same Apple ID + same bundle ID),
+// so you never have to set up again.
+
+struct Account: Codable, Equatable {
+    var me: String
+    var server: String
+    var key: Data       // message key, made from your phrase once. The phrase itself is never stored.
+    var token: String   // server login: a one-way value that can't be turned back into the key
+}
+
+enum Keychain {
+    private static func query(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "pair",
+         kSecAttrAccount as String: name]
+    }
+    static func write(_ data: Data?, _ name: String) {
+        SecItemDelete(query(name) as CFDictionary)
+        guard let data else { return }
+        var add = query(name)
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+    static func read(_ name: String) -> Data? {
+        var q = query(name)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
+        return out as? Data
+    }
+    static func loadAccount() -> Account? {
+        guard let d = read("account-v2") else { return nil }
+        return try? JSONDecoder().decode(Account.self, from: d)
+    }
+    static func saveAccount(_ a: Account?) {
+        write(a.flatMap { try? JSONEncoder().encode($0) }, "account-v2")
+    }
+}
+
+// MARK: - Encryption
 
 enum Vault {
-    /// 256-bit key derived from the shared secret phrase. Never sent anywhere.
-    static func key(_ pass: String) -> SymmetricKey {
-        HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(pass.utf8)),
-                               salt: Data("pair-v1".utf8),
-                               info: Data("messages".utf8),
-                               outputByteCount: 32)
-    }
-    /// Login token for the server (a hash, so the phrase itself never leaves the phone).
-    static func token(_ pass: String) -> String {
-        SHA256.hash(data: Data(("auth:" + pass).utf8)).map { String(format: "%02x", $0) }.joined()
+    /// Slow on purpose (PBKDF2, 250,000 rounds) so a stolen server copy can't be brute-forced quickly.
+    /// Takes about half a second, once, at setup.
+    static func makeAccount(me: String, server: String, phrase: String) -> Account {
+        var raw = [UInt8](repeating: 0, count: 32)
+        let salt = Array("pair-v2-salt".utf8)
+        _ = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), phrase, phrase.utf8.count,
+                                 salt, salt.count, CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                                 250_000, &raw, raw.count)
+        let master = SymmetricKey(data: Data(raw))
+        func derive(_ info: String) -> Data {
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: Data("pair-v2".utf8),
+                                   info: Data(info.utf8), outputByteCount: 32)
+                .withUnsafeBytes { Data($0) }
+        }
+        let token = derive("auth").map { String(format: "%02x", $0) }.joined()
+        return Account(me: me, server: server, key: derive("messages"), token: token)
     }
     static func seal(_ p: Payload, _ k: SymmetricKey) throws -> String {
         try ChaChaPoly.seal(JSONEncoder().encode(p), using: k).combined.base64EncodedString()
@@ -25,28 +75,6 @@ enum Vault {
         guard let d = Data(base64Encoded: s) else { throw CocoaError(.coderReadCorrupt) }
         let box = try ChaChaPoly.SealedBox(combined: d)
         return try JSONDecoder().decode(Payload.self, from: ChaChaPoly.open(box, using: k))
-    }
-}
-
-enum Keychain {
-    private static let account = "pair-pass"
-    private static var base: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account]
-    }
-    static func save(_ v: String) {
-        SecItemDelete(base as CFDictionary)
-        var add = base
-        add[kSecValueData as String] = Data(v.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
-    }
-    static func load() -> String? {
-        var q = base
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
     }
 }
 
@@ -59,7 +87,7 @@ struct Payload: Codable {
     var replyTo: Int? = nil
     var target: Int? = nil      // message being reacted to
     var emoji: String? = nil    // "" removes the reaction
-    var image: Data? = nil      // small JPEG, encrypted along with everything else
+    var image: Data? = nil      // small JPEG
 }
 
 struct Msg: Identifiable, Equatable, Codable {
@@ -74,7 +102,7 @@ struct Msg: Identifiable, Equatable, Codable {
 
 /// A message typed but not yet confirmed by the server (offline queue).
 struct Pending: Identifiable, Codable {
-    let id: String          // temporary id, lets the server ignore duplicates
+    let id: String
     let body: String        // already encrypted
     let text: String
     let image: Data?
@@ -87,6 +115,17 @@ private struct Cache: Codable {
     var lastId: Int
     var peerRead: Int
     var sentRead: Int
+}
+
+private struct Row: Codable { let id: Int; let sender: String; let ts: Double; let body: String }
+private struct Incoming: Codable {
+    let t: String
+    var rows: [Row]?
+    var row: Row?
+    var reads: [String: Int]?
+    var from: String?
+    var upTo: Int?
+    var tmp: String?
 }
 
 enum Photo {
@@ -106,17 +145,6 @@ enum Photo {
     }
 }
 
-private struct Row: Codable { let id: Int; let sender: String; let ts: Double; let body: String }
-private struct Incoming: Codable {
-    let t: String
-    var rows: [Row]?
-    var row: Row?
-    var reads: [String: Int]?
-    var from: String?
-    var upTo: Int?
-    var tmp: String?
-}
-
 // MARK: - Themes
 
 enum AppTheme: String, CaseIterable, Identifiable {
@@ -125,23 +153,23 @@ enum AppTheme: String, CaseIterable, Identifiable {
     var name: String { rawValue.capitalized }
     var accent: Color {
         switch self {
-        case .peach: Color(hex: 0xFF6F91)
-        case .ocean: Color(hex: 0x2F86F6)
-        case .lavender: Color(hex: 0x8A63F2)
-        case .mint: Color(hex: 0x14A37F)
-        case .night: Color(hex: 0xFF5C8A)
+        case .peach: return Color(hex: 0xFF6F91)
+        case .ocean: return Color(hex: 0x2F86F6)
+        case .lavender: return Color(hex: 0x8A63F2)
+        case .mint: return Color(hex: 0x14A37F)
+        case .night: return Color(hex: 0xFF5C8A)
         }
     }
     var background: Color {
         switch self {
-        case .peach: Color(hex: 0xFFF3F5)
-        case .ocean: Color(hex: 0xEEF5FF)
-        case .lavender: Color(hex: 0xF4F0FF)
-        case .mint: Color(hex: 0xEDFAF4)
-        case .night: Color(hex: 0x121219)
+        case .peach: return Color(hex: 0xFFF5F7)
+        case .ocean: return Color(hex: 0xF0F6FF)
+        case .lavender: return Color(hex: 0xF6F2FF)
+        case .mint: return Color(hex: 0xEFFAF5)
+        case .night: return Color(hex: 0x111117)
         }
     }
-    var bubble: Color { self == .night ? Color(hex: 0x24242F) : .white }
+    var bubble: Color { self == .night ? Color(hex: 0x23232D) : .white }
     var isDark: Bool { self == .night }
 }
 
@@ -158,11 +186,11 @@ extension Color {
 @MainActor
 final class ChatStore: ObservableObject {
     @Published var messages: [Msg] = []
+    @Published var pending: [Pending] = []
     @Published var peerTyping = false
     @Published var peerReadUpTo = 0
     @Published var connected = false
-    @Published var pending: [Pending] = []
-    @Published var problem: String?      // shown in the header instead of "connecting…"
+    @Published var problem: String?
 
     let me: String
     let peer: String
@@ -177,23 +205,37 @@ final class ChatStore: ObservableObject {
     private var lastTypingSent = Date.distantPast
     private var typingTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var pingTask: Task<Void, Never>?
     private var flushed = false
     private var attempts = 0
+    private let monitor = NWPathMonitor()
 
-    init(server: String, me: String, peer: String, pass: String) {
-        self.server = server
-        self.me = me
+    init(account: Account, peer: String) {
+        self.server = account.server
+        self.me = account.me
         self.peer = peer
-        self.key = Vault.key(pass)
-        self.token = Vault.token(pass)
+        self.key = SymmetricKey(data: account.key)
+        self.token = account.token
         load()
+        // Reconnect as soon as Wi-Fi / mobile data comes back.
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                guard let self, self.isActive, !self.connected else { return }
+                self.attempts = 0
+                self.connect()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "pair.net"))
     }
 
-    // MARK: Local cache (chats open instantly and work offline)
+    deinit { monitor.cancel() }
+
+    // MARK: Local cache (opens instantly, works offline)
 
     private var cacheURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("pair-\(me).json")
+            .appendingPathComponent("pair-v2-\(me).json")
     }
 
     private func load() {
@@ -208,7 +250,7 @@ final class ChatStore: ObservableObject {
                       peerRead: peerReadUpTo, sentRead: sentReadUpTo)
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        try? JSONEncoder().encode(c).write(to: cacheURL, options: [.atomic, .completeFileProtection])
+        try? JSONEncoder().encode(c).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     private func scheduleSave() {
@@ -219,12 +261,14 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    // MARK: Connection
+
     func connect() {
         flushed = false
         socket?.cancel()
         guard let base = ChatStore.baseURL(server),
               var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            problem = "Server URL looks wrong"; return
+            problem = "Server address looks wrong"; return
         }
         c.scheme = "wss"
         c.path = "/ws"
@@ -238,10 +282,25 @@ final class ChatStore: ObservableObject {
         socket = s
         s.resume()
         listen(s)
+        // Keep-alive: catches dead connections that iOS doesn't report.
+        pingTask?.cancel()
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard let self, let sock = self.socket, sock === s else { return }
+                sock.sendPing { err in
+                    guard err != nil else { return }
+                    Task { @MainActor in if sock === self.socket { self.connected = false; self.connect() } }
+                }
+            }
+        }
     }
+
+    func reconnectNow() { attempts = 0; connect() }
 
     func disconnect() {
         save()
+        pingTask?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         connected = false
@@ -263,8 +322,8 @@ final class ChatStore: ObservableObject {
                     self.attempts += 1
                     let r = await ChatStore.check(server: self.server, token: self.token)
                     if s === self.socket { self.problem = r }
-                    // retry with backoff: 1, 2, 4, 8 ... up to 30 seconds
-                    let wait = min(30.0, pow(2.0, Double(min(self.attempts, 5) - 1)))
+                    // retry with backoff: 1, 2, 4, 8, 16, 30 seconds
+                    let wait = min(30.0, pow(2.0, Double(min(self.attempts, 6) - 1)))
                     try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                     if s === self.socket { self.connect() }
                 }
@@ -283,6 +342,7 @@ final class ChatStore: ObservableObject {
             if !flushed {   // resend anything typed while offline
                 flushed = true
                 for p in pending { sendRaw(["t": "ev", "body": p.body, "tmp": p.id, "notify": true]) }
+                if let bark = UserDefaults.standard.string(forKey: "barkURL") { sendRaw(["t": "bark", "url": bark]) }
             }
             markRead()
             scheduleSave()
@@ -305,7 +365,7 @@ final class ChatStore: ObservableObject {
     private func apply(_ r: Row) {
         guard r.id > lastId else { return }
         lastId = r.id
-        guard let p = try? Vault.open(r.body, key) else { return }   // wrong phrase = unreadable
+        guard let p = try? Vault.open(r.body, key) else { return }
         switch p.kind {
         case "msg":
             messages.append(Msg(id: r.id, sender: r.sender,
@@ -320,9 +380,9 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    // MARK: Connection helpers
+    // MARK: Helpers
 
-    /// Accepts "pair-server.x.workers.dev", "https://…/", etc. and returns https://host
+    /// Accepts "x.workers.dev", "https://x.workers.dev/", etc. and returns https://host
     nonisolated static func baseURL(_ raw: String) -> URL? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !s.contains("://") { s = "https://" + s }
@@ -334,29 +394,29 @@ final class ChatStore: ObservableObject {
         return out.url
     }
 
-    /// nil = all good, otherwise a human-readable problem.
+    /// nil = all good, otherwise a plain-English problem.
     nonisolated static func check(server: String, token: String) async -> String? {
         guard let base = baseURL(server),
-              var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return "Server URL looks wrong" }
+              var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return "Server address looks wrong" }
         c.path = "/check"
         c.queryItems = [URLQueryItem(name: "token", value: token)]
-        guard let url = c.url else { return "Server URL looks wrong" }
+        guard let url = c.url else { return "Server address looks wrong" }
         var req = URLRequest(url: url)
         req.timeoutInterval = 10
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            switch code {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
             case 200: return nil
-            case 401: return "Secret phrase doesn't match the server"
-            case 404: return "Server is old. Redeploy it on Cloudflare"
-            case 503: return String(data: data, encoding: .utf8) ?? "Server not set up"
-            default: return "Server error \(code)"
+            case 401: return "Wrong secret phrase. It must match the other phone"
+            case 404: return "Server is out of date. Redeploy it"
+            case let code: return "Server error \(code)"
             }
         } catch {
-            return "Can't reach server. Check the URL or internet"
+            return "No connection. Retrying…"
         }
     }
+
+    func test() async -> String? { await ChatStore.check(server: server, token: token) }
 
     // MARK: Actions
 
@@ -369,7 +429,7 @@ final class ChatStore: ObservableObject {
         queue(Payload(kind: "msg", text: "", replyTo: replyTo, image: jpg))
     }
 
-    /// Every message goes into the offline queue first; it leaves the queue once the server confirms it.
+    /// Every message goes into the offline queue first and leaves it once the server confirms it.
     private func queue(_ p: Payload) {
         guard let body = try? Vault.seal(p, key) else { return }
         let item = Pending(id: UUID().uuidString, body: body, text: p.text ?? "", image: p.image, replyTo: p.replyTo)
@@ -380,7 +440,15 @@ final class ChatStore: ObservableObject {
 
     func react(_ id: Int, _ emoji: String) {
         let current = messages.first { $0.id == id }?.reactions[me]
-        sendEvent(Payload(kind: "react", target: id, emoji: current == emoji ? "" : emoji), notify: false)
+        guard let body = try? Vault.seal(Payload(kind: "react", target: id, emoji: current == emoji ? "" : emoji), key) else { return }
+        sendRaw(["t": "ev", "body": body, "notify": false])
+    }
+
+    func setBark(_ url: String) {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if u.isEmpty { UserDefaults.standard.removeObject(forKey: "barkURL") }
+        else { UserDefaults.standard.set(u, forKey: "barkURL") }
+        sendRaw(["t": "bark", "url": u])
     }
 
     func typing() {
@@ -402,11 +470,6 @@ final class ChatStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if !Task.isCancelled { peerTyping = false }
         }
-    }
-
-    private func sendEvent(_ p: Payload, notify: Bool) {
-        guard let body = try? Vault.seal(p, key) else { return }
-        sendRaw(["t": "ev", "body": body, "notify": notify])
     }
 
     private func sendRaw(_ d: [String: Any]) {
