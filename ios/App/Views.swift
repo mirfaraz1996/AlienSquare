@@ -159,9 +159,9 @@ struct WelcomeView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(on ? Brand.pink.opacity(0.12) : Color.field))
+                .fill(on ? Brand.rose.opacity(0.12) : Color.field))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(on ? Brand.pink : Color.clear, lineWidth: 2))
+                .stroke(on ? Brand.rose : Color.clear, lineWidth: 2))
             .scaleEffect(on ? 1.03 : 1)
         }
         .buttonStyle(.plain)
